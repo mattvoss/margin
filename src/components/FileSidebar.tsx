@@ -594,7 +594,7 @@ export function FileSidebar({
 
   const rootFiles = openedFiles.filter((f) => !f.path.includes('/'))
 
-  const profiles = settings?.workspace_profiles || []
+  const profiles = useMemo(() => settings?.workspace_profiles || [], [settings?.workspace_profiles])
   const [activeName, setActiveName] = useState('sample-workspace')
 
   useEffect(() => {
