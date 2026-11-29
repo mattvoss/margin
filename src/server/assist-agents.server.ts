@@ -243,7 +243,7 @@ export function createAssistPlannerAgent(input: {
     model: createAssistAgentModel(input.endpoint),
     instructions: input.instructions + memoryInstructions(input.memory),
     tools: { ...clarificationTools(), ...(memoryTools(input.memory) ?? {}) },
-    stopWhen: isStepCount(3),
+    stopWhen: [hasToolCall('ask_user'), isStepCount(3)],
     temperature: input.temperature ?? 0.3,
     maxOutputTokens: input.maxOutputTokens ?? 800,
   })
@@ -260,7 +260,7 @@ export function createAssistEditAgent(input: {
     model: createAssistAgentModel(input.endpoint),
     instructions: input.instructions,
     tools: clarificationTools(),
-    stopWhen: isStepCount(1),
+    stopWhen: [hasToolCall('ask_user'), isStepCount(1)],
     temperature: input.temperature ?? 0.7,
     ...(input.maxOutputTokens != null ? { maxOutputTokens: input.maxOutputTokens } : {}),
   })
@@ -336,7 +336,11 @@ export function createWriteClarificationAgent(input: {
         execute: async () => ({ proceed: true }),
       }),
     },
-    stopWhen: [hasToolCall('proceed_to_plan'), isStepCount(input.memory ? 6 : 4)],
+    // `ask_user` is intentionally a client-executed pause tool with no
+    // server-side implementation. Stop immediately after the model emits it;
+    // otherwise ToolLoopAgent can spend the remaining steps trying to continue
+    // the clarification turn and the caller may never see the questionnaire.
+    stopWhen: [hasToolCall('ask_user'), hasToolCall('proceed_to_plan'), isStepCount(input.memory ? 6 : 4)],
     toolCallConcurrency: 1,
     temperature: 0.2,
     maxOutputTokens: 1400,
@@ -355,7 +359,7 @@ export function createAssistChatAgent(input: {
     model: createAssistAgentModel(input.endpoint),
     instructions: input.instructions + memoryInstructions(input.memory),
     tools: { ...clarificationTools(), ...(memoryTools(input.memory) ?? {}) },
-    stopWhen: isStepCount(3),
+    stopWhen: [hasToolCall('ask_user'), isStepCount(3)],
     temperature: input.temperature ?? 0.7,
     ...(input.maxOutputTokens != null ? { maxOutputTokens: input.maxOutputTokens } : {}),
   })

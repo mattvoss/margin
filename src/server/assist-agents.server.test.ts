@@ -227,6 +227,39 @@ describe('SimpleAssist agents', () => {
     )
   })
 
+  it('stops the write clarification agent when it asks the user', async () => {
+    let requestCount = 0
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      requestCount += 1
+      return completion({
+        content: null,
+        tool_calls: [{
+          id: 'call-ask-user',
+          type: 'function',
+          function: {
+            name: 'ask_user',
+            arguments: JSON.stringify({
+              questions: [{
+                id: 'tone',
+                question: 'What tone should this scene use?',
+                options: ['Tense', 'Tender'],
+              }],
+            }),
+          },
+        }],
+      }, 'tool_calls')
+    }))
+
+    const agent = createWriteClarificationAgent({
+      endpoint,
+      instructions: 'Ask about material unresolved choices.',
+    })
+    const result = await agent.generate({ prompt: 'Write the next scene.' })
+
+    expect(requestCount).toBe(1)
+    expect(result.toolCalls).toContainEqual(expect.objectContaining({ toolName: 'ask_user' }))
+  })
+
   it('exposes clarification without workspace tools to the edit writer', async () => {
     const agent = createAssistEditAgent({ endpoint, instructions: 'Rewrite the paragraph.' })
     expect(Object.keys(agent.tools ?? {})).toEqual(['ask_user'])
