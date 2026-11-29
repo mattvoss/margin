@@ -348,14 +348,35 @@ function normalizeWritingModelReview(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value
   const record = value as Record<string, unknown>
   const criteria = record.criteria
+  const normalizeCriterion = (value: unknown): unknown => {
+    const criterion = String(value ?? '').toLowerCase().replace(/[\s-]+/gu, '_')
+    const aliases: Record<string, string> = {
+      instruction_following: 'instruction_adherence',
+      instruction_compliance: 'instruction_adherence',
+      plan_adherence: 'plan_coverage',
+      plan_completion: 'plan_coverage',
+      character_behavior: 'character_consistency',
+      character_consistency_behavior: 'character_consistency',
+      pov_tense: 'pov_tense_voice',
+      point_of_view: 'pov_tense_voice',
+      voice: 'pov_tense_voice',
+      clarity: 'prose_clarity',
+      readability: 'prose_clarity',
+    }
+    return aliases[criterion] ?? criterion
+  }
   const normalizedCriteria = Array.isArray(criteria)
-    ? criteria
+    ? criteria.map((criterion) => {
+        if (!criterion || typeof criterion !== 'object' || Array.isArray(criterion)) return criterion
+        const item = criterion as Record<string, unknown>
+        return { ...item, id: normalizeCriterion(item.id) }
+      })
     : criteria && typeof criteria === 'object'
       ? Object.entries(criteria as Record<string, unknown>).map(([id, criterion]) => ({
           ...(criterion && typeof criterion === 'object' && !Array.isArray(criterion)
             ? criterion as Record<string, unknown>
             : { rationale: String(criterion ?? 'No rationale supplied.') }),
-          id,
+          id: normalizeCriterion(id),
         }))
       : criteria
   const normalizeConfidence = (value: unknown): unknown => {
@@ -381,8 +402,11 @@ function normalizeWritingModelReview(value: unknown): unknown {
           severity: severity === 'warning' || severity === 'warn' || severity === 'issue' || severity === 'error'
             ? 'warning'
             : 'note',
+          criterion: normalizeCriterion(item.criterion),
         }
       })
     : []
-  return { ...record, criteria: normalizedCriteriaWithConfidence, findings }
+  const normalizedRecord = { ...record, criteria: normalizedCriteriaWithConfidence, findings }
+  if (normalizedRecord.clarification_needed === null) delete normalizedRecord.clarification_needed
+  return normalizedRecord
 }

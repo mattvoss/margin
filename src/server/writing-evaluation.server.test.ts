@@ -92,6 +92,32 @@ describe('writing evaluation', () => {
     })
   })
 
+  it('normalizes common finding criterion aliases and omits null clarification metadata', () => {
+    const review = {
+      ...validReview,
+      findings: [
+        { severity: 'warning', criterion: 'instruction_following', message: 'Follow the requested beat.' },
+        { severity: 'warning', criterion: 'clarity', message: 'Clarify the action.' },
+      ],
+      clarification_needed: null,
+    }
+
+    expect(parseWritingModelReview(JSON.stringify(review))).toMatchObject({
+      findings: [
+        { criterion: 'instruction_adherence' },
+        { criterion: 'prose_clarity' },
+      ],
+    })
+    expect(parseWritingModelReview(JSON.stringify(review)).clarification_needed).toBeUndefined()
+  })
+
+  it('rejects unknown finding criterion aliases', () => {
+    expect(() => parseWritingModelReview(JSON.stringify({
+      ...validReview,
+      findings: [{ severity: 'warning', criterion: 'literary_quality', message: 'Review the prose.' }],
+    }))).toThrow()
+  })
+
   it('normalizes common confidence labels from evaluator models', () => {
     const review = {
       ...validReview,
