@@ -33,9 +33,9 @@ export const AGENT_DEFINITIONS: readonly AgentDefinition[] = [
   { id: 'clarification', mode: 'write', label: 'Clarification', description: 'Asks questions when a writing request needs decisions.' },
   { id: 'evaluator', mode: 'write', label: 'Prose Evaluator', description: 'Reviews generated prose and identifies actionable issues.' },
   { id: 'rewriter', mode: 'write', label: 'Automatic Rewriter', description: 'Applies supported evaluation findings to generated prose.' },
-  { id: 'planner', mode: 'edit', label: 'Edit Planner', description: 'Chooses context and refines the edit request.', promptFile: 'simple-planner.md' },
-  { id: 'writer', mode: 'edit', label: 'Editor', description: 'Writes the replacement passage.', promptFile: 'simple-writer.md', required: true },
-  { id: 'chat', mode: 'chat', label: 'Chat', description: 'Answers and converses without editing.', promptFile: 'simple-chat.md', required: true },
+  { id: 'planner', mode: 'edit', label: 'Edit Planner', description: 'Chooses context, asks material clarifying questions, and refines the edit request.', promptFile: 'simple-planner.md' },
+  { id: 'writer', mode: 'edit', label: 'Editor', description: 'Asks about material ambiguity when needed and writes the replacement passage.', promptFile: 'simple-writer.md', required: true },
+  { id: 'chat', mode: 'chat', label: 'Chat', description: 'Answers, asks useful clarifying questions, and converses without editing.', promptFile: 'simple-chat.md', required: true },
 ]
 
 const DEFAULTS: Record<AgentMode, Record<string, Omit<AgentSettings, 'endpoint_id' | 'model'>>> = {

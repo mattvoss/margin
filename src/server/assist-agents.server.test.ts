@@ -7,7 +7,9 @@ import {
   createAssistEditAgent,
   createAssistOrchestratorAgent,
   createAssistPostProcessAgent,
+  createWriteStageAgent,
   createWriteClarificationAgent,
+  logprobProviderOptions,
   type AssistAgentTelemetry,
 } from './assist-agents.server'
 
@@ -57,6 +59,31 @@ function stream(chunks: unknown[]) {
 }
 
 describe('SimpleAssist agents', () => {
+  it('uses the OpenAI provider namespace for logprob options', () => {
+    expect(logprobProviderOptions('margin')).toEqual({
+      openai: { logprobs: 5 },
+    })
+  })
+
+  it('sends logprob options in a prose-generation request', async () => {
+    let requestBody: Record<string, unknown> | null = null
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      requestBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      return completion({ content: 'A finished scene.' })
+    }))
+
+    const agent = createWriteStageAgent({
+      endpoint,
+      instructions: 'You are the final prose writer. Return finished story prose.',
+    })
+    await agent.generate({
+      prompt: 'Continue the scene.',
+      providerOptions: logprobProviderOptions('margin'),
+    })
+
+    expect(requestBody).toMatchObject({ logprobs: true, top_logprobs: 5 })
+  })
+
   it('streams an editing subagent through the configured endpoint', async () => {
     vi.stubGlobal(
       'fetch',
@@ -116,9 +143,9 @@ describe('SimpleAssist agents', () => {
   it('exposes bounded memory search only when memory context is supplied', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => completion({ content: 'Planner reply.' })))
     const withoutMemory = createAssistChatAgent({ endpoint, instructions: 'Chat.' })
-    expect(Object.keys(withoutMemory.tools ?? {})).toEqual([])
+    expect(Object.keys(withoutMemory.tools ?? {})).toEqual(['ask_user'])
     const withMemory = createAssistChatAgent({ endpoint, instructions: 'Chat.', memory })
-    expect(Object.keys(withMemory.tools ?? {})).toEqual(['search_memory'])
+    expect(Object.keys(withMemory.tools ?? {}).sort()).toEqual(['ask_user', 'search_memory'])
     const schema = withMemory.tools?.search_memory as unknown as { inputSchema?: { safeParse: (value: unknown) => { success: boolean } } }
     expect(schema.inputSchema?.safeParse({ query: '' }).success).toBe(false)
     expect(schema.inputSchema?.safeParse({ query: 'x'.repeat(1001) }).success).toBe(false)
@@ -200,9 +227,9 @@ describe('SimpleAssist agents', () => {
     )
   })
 
-  it('keeps the edit writer tool-free even when memory is configured elsewhere', async () => {
+  it('exposes clarification without workspace tools to the edit writer', async () => {
     const agent = createAssistEditAgent({ endpoint, instructions: 'Rewrite the paragraph.' })
-    expect(Object.keys(agent.tools ?? {})).toEqual([])
+    expect(Object.keys(agent.tools ?? {})).toEqual(['ask_user'])
   })
 
   it('keeps cache hints and disables thinking for post-processing subagents', async () => {
@@ -296,8 +323,8 @@ describe('SimpleAssist agents', () => {
               delta: { content: 'Reply.' },
               logprobs: {
                 content: [
-                  { token: 'Reply', logprob: -0.12 },
-                  { token: '.', logprob: -0.03 },
+                  { token: 'Reply', logprob: -0.12, top_logprobs: [] },
+                  { token: '.', logprob: -0.03, top_logprobs: [] },
                 ],
               },
               finish_reason: null,

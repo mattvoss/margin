@@ -2,6 +2,12 @@
 
 The AI Assist panel is your main interface for writing with AI. You can toggle between **Edit** and **Chat** modes at any time during a session.
 
+## Clarifying questions
+
+User-facing agents may ask a concise clarifying question when an unresolved decision would materially change the result. They should not ask about details already present in the request or context, and should use reasonable defaults for minor preferences. Write mode supports bounded questionnaire turns with session validation, expiration, single-use clarification IDs, and cancellation cleanup.
+
+Clarification is distinct from scene approval: clarification resolves an input ambiguity, while approval authorizes drafting or applying an output. It is also distinct from evaluation feedback, which reviews an already-generated candidate.
+
 ## Agent Harnesses
 
 If you have a subscription to an agentic coding tool, you can run it directly from Margin instead of using an API endpoint. Supported harnesses: **OpenCode**, **Pi**, **Claude Code**, **Codex**, and **Antigravity**.

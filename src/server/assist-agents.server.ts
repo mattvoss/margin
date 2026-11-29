@@ -17,6 +17,7 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { hasToolCall, isStepCount, tool, ToolLoopAgent, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { createSearchMemoryTool, type MemoryToolContext } from './memory-tool.server'
+import { clarificationQuestionsSchema } from '../lib/clarification'
 
 export interface AssistAgentEndpoint {
   model: string
@@ -45,6 +46,16 @@ export interface AssistAgentTelemetry {
 
 const logLogprobs = (event: string, fields: Record<string, unknown>) => {
   console.log(JSON.stringify({ event, ...fields }))
+}
+
+function clarificationTools() {
+  return {
+    ask_user: tool({
+      description: 'Pause and ask up to four important clarifying questions before proceeding.',
+      inputSchema: clarificationQuestionsSchema.refine((value) => value.questions.length <= 4),
+      outputSchema: z.object({ answers: z.record(z.string(), z.string()) }),
+    }),
+  }
 }
 
 function memoryTools(memory: MemoryToolContext | undefined) {
@@ -210,7 +221,14 @@ export function createAssistAgentModel(endpoint: AssistAgentEndpoint) {
 }
 
 export function logprobProviderOptions(providerName = 'margin'): Record<string, unknown> {
-  return { [providerName]: { logprobs: true, top_logprobs: 5 } }
+  // @ai-sdk/openai parses chat provider options under the fixed `openai`
+  // namespace, even when createOpenAI() is configured with a custom provider
+  // name. Keep the argument for call-site compatibility with existing endpoint
+  // configuration, but do not use it as the options namespace.
+  // The SDK's `logprobs` numeric form is what produces both
+  // `logprobs: true` and `top_logprobs: 5` in the wire request.
+  void providerName
+  return { openai: { logprobs: 5 } }
 }
 
 /** Planning subagent: returns the planner JSON for one edit. */
@@ -224,7 +242,8 @@ export function createAssistPlannerAgent(input: {
   return new ToolLoopAgent({
     model: createAssistAgentModel(input.endpoint),
     instructions: input.instructions + memoryInstructions(input.memory),
-    ...(memoryTools(input.memory) ? { tools: memoryTools(input.memory), stopWhen: isStepCount(3) } : { stopWhen: isStepCount(1) }),
+    tools: { ...clarificationTools(), ...(memoryTools(input.memory) ?? {}) },
+    stopWhen: isStepCount(3),
     temperature: input.temperature ?? 0.3,
     maxOutputTokens: input.maxOutputTokens ?? 800,
   })
@@ -240,6 +259,7 @@ export function createAssistEditAgent(input: {
   return new ToolLoopAgent({
     model: createAssistAgentModel(input.endpoint),
     instructions: input.instructions,
+    tools: clarificationTools(),
     stopWhen: isStepCount(1),
     temperature: input.temperature ?? 0.7,
     ...(input.maxOutputTokens != null ? { maxOutputTokens: input.maxOutputTokens } : {}),
@@ -276,13 +296,6 @@ export function createWriteEvaluationAgent(input: {
   })
 }
 
-const writeClarificationQuestionSchema = z.object({
-  id: z.string().min(1).max(48).regex(/^[A-Za-z0-9_-]+$/),
-  question: z.string().min(1).max(400),
-  context: z.string().max(400).optional(),
-  options: z.array(z.string().min(1).max(200)).min(2).max(4),
-})
-
 const writeClarificationAnswersSchema = z.object({
   answers: z.record(z.string(), z.string()),
 })
@@ -310,9 +323,10 @@ export function createWriteClarificationAgent(input: {
       ask_user: tool({
         description:
           'Pause before planning and ask the user up to four important clarifying questions that remain unresolved after considering supplied context and any relevant memory. Use only when a missing detail would materially change the writing.',
-        inputSchema: z.object({
-          questions: z.array(writeClarificationQuestionSchema).min(1).max(4),
-        }),
+        inputSchema: clarificationQuestionsSchema.refine(
+          (value) => value.questions.length <= 4,
+          'A clarification turn may contain at most four questions.',
+        ),
         outputSchema: writeClarificationAnswersSchema,
       }),
       proceed_to_plan: tool({
@@ -340,7 +354,8 @@ export function createAssistChatAgent(input: {
   return new ToolLoopAgent({
     model: createAssistAgentModel(input.endpoint),
     instructions: input.instructions + memoryInstructions(input.memory),
-    ...(memoryTools(input.memory) ? { tools: memoryTools(input.memory), stopWhen: isStepCount(3) } : { stopWhen: isStepCount(1) }),
+    tools: { ...clarificationTools(), ...(memoryTools(input.memory) ?? {}) },
+    stopWhen: isStepCount(3),
     temperature: input.temperature ?? 0.7,
     ...(input.maxOutputTokens != null ? { maxOutputTokens: input.maxOutputTokens } : {}),
   })

@@ -23,8 +23,15 @@ describe('scene agents', () => {
       instructions: 'Draft the approved plan.',
     })
 
-    expect(Object.keys(planner.tools)).toEqual(['read_workspace_file'])
-    expect(drafter.tools ?? {}).toEqual({})
+    expect(Object.keys(planner.tools).sort()).toEqual([
+      'ask_user',
+      'proceed_after_clarification',
+      'read_workspace_file',
+    ])
+    expect(Object.keys(drafter.tools ?? {}).sort()).toEqual([
+      'ask_user',
+      'proceed_after_clarification',
+    ])
 
     const fileTool = planner.tools.read_workspace_file as unknown as {
       execute: (

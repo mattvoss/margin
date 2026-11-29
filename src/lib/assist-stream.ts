@@ -24,7 +24,7 @@ export type AssistStreamEvent =
   | { type: 'tool'; stage: string; name: string; detail?: string }
   | { type: 'stage_completed'; stage: string; output?: string; reasoning?: string }
   | { type: 'stage_failed'; stage: string; message: string }
-  | { type: 'questionnaire'; questions: unknown[] }
+  | { type: 'questionnaire'; clarificationId?: string; questions: unknown[] }
   | { type: 'evaluation_started' }
   | { type: 'evaluation_completed'; evaluation: WritingEvaluationRecord }
   | { type: 'evaluation_failed'; message: string }

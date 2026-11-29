@@ -9,6 +9,7 @@ import { toast } from '../stores/toastStore'
 import { API_BASE, apiFetch } from '../lib/api'
 import { toDisplaySrc } from '../lib/media'
 import { streamSSE } from '../lib/stream-sse'
+import { AgentQuestionnaire, type AgentQuestion } from './AgentQuestionnaire'
 import { initialAssistRunState, reduceAssistStream } from '../lib/assist-stream'
 import { applyHarnessResult } from '../lib/applyHarnessResult'
 import { scheduleFileRefresh } from '../lib/refreshFiles'
@@ -133,12 +134,7 @@ interface MarkdownStorage {
   markdown: { getMarkdown: () => string }
 }
 
-interface AssistQuestion {
-  id: string
-  question: string
-  context?: string
-  options: string[]
-}
+type AssistQuestion = AgentQuestion
 
 interface AssistQuestionnaireRequest {
   message: string
@@ -394,8 +390,8 @@ export function SimpleAssist() {
     [characterState],
   )
   const [isWorking, setIsWorking] = useState(false)
-  const [isPlanning, setIsPlanning] = useState(false)
-  const [isGenerating, setIsGenerating] = useState(false)
+  const [, setIsPlanning] = useState(false)
+  const [, setIsGenerating] = useState(false)
   const [plannerContextFiles, setPlannerContextFiles] = useState<string[]>([])
   const [streamingThinkingText, setStreamingThinkingText] = useState('')
   const [streamingChatText, setStreamingChatText] = useState('')
@@ -403,7 +399,6 @@ export function SimpleAssist() {
   const [writeEvaluationRunning, setWriteEvaluationRunning] = useState(false)
   const [writeQuestions, setWriteQuestions] = useState<AssistQuestion[]>([])
   const [writeAnswers, setWriteAnswers] = useState<Record<string, string>>({})
-  const [writeQuestionIndex, setWriteQuestionIndex] = useState(0)
   const [questionnaireOpen, setQuestionnaireOpen] = useState(false)
   const [questionnaireMode, setQuestionnaireMode] = useState<'chat' | 'edit' | 'write'>('write')
   const [questionnaireRequest, setQuestionnaireRequest] = useState<AssistQuestionnaireRequest | null>(null)
@@ -581,7 +576,6 @@ export function SimpleAssist() {
     if (!questions.length) return
     setWriteQuestions(questions)
     setWriteAnswers({})
-    setWriteQuestionIndex(0)
     setQuestionnaireMode(forMode)
     setQuestionnaireRequest({
       ...request,
@@ -759,7 +753,6 @@ export function SimpleAssist() {
     setWriteEvaluationRunning(false)
     setWriteQuestions([])
     setWriteAnswers({})
-    setWriteQuestionIndex(0)
     setQuestionnaireOpen(false)
     setQuestionnaireRequest(null)
     questionnaireSubmittingRef.current = false
@@ -1235,7 +1228,6 @@ export function SimpleAssist() {
             setQuestionnaireOpen(false)
             setWriteQuestions([])
             setWriteAnswers({})
-            setWriteQuestionIndex(0)
             setQuestionnaireRequest(null)
             questionnaireSubmittingRef.current = false
             setWriteEvaluation(null)
@@ -1687,7 +1679,6 @@ export function SimpleAssist() {
     setQuestionnaireOpen(false)
     setWriteQuestions([])
     setWriteAnswers({})
-    setWriteQuestionIndex(0)
     setQuestionnaireRequest(null)
     setActiveInstruction('')
     setActiveRefFiles([])
@@ -1842,18 +1833,6 @@ export function SimpleAssist() {
     const activeEndpoint = settings?.active_endpoint
       ? settings.endpoints?.[settings.active_endpoint]
       : undefined
-    const activeQuestion = writeQuestions[writeQuestionIndex]
-    const activeQuestionAnswer = activeQuestion ? writeAnswers[activeQuestion.id] ?? '' : ''
-    const activeQuestionIsOther = activeQuestionAnswer === 'other' || activeQuestionAnswer.startsWith('other:')
-    const activeQuestionOtherValue = activeQuestionAnswer.startsWith('other:')
-      ? activeQuestionAnswer.slice(6)
-      : ''
-    const isQuestionComplete = (question: AssistQuestion) => {
-      const answer = writeAnswers[question.id] ?? ''
-      if (!answer || answer === 'other') return false
-      return answer.startsWith('other:') ? Boolean(answer.slice(6).trim()) : true
-    }
-    const questionnaireComplete = writeQuestions.every(isQuestionComplete)
     const composerModelLabel =
       harness !== 'none'
         ? harnessLabel(harness)
@@ -2116,125 +2095,17 @@ export function SimpleAssist() {
             </Tooltip>
 
             {writeQuestions.length > 0 && !isWorking ? (
-              <Popover open={questionnaireOpen} onOpenChange={setQuestionnaireOpen}>
-                <PopoverTrigger
-                  render={
-                    <InputGroupButton type="button" variant="outline" size="sm">
-                      Answer questions
-                      <ChevronDown className="size-3.5 opacity-60" />
-                    </InputGroupButton>
-                  }
-                />
-                <PopoverContent
-                  side="top"
-                  align="start"
-                  sideOffset={8}
-                  className="w-[min(340px,calc(100vw-2rem))] gap-3 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-left text-[var(--text)]"
-                >
-                  <div className="text-left">
-                    <div className="text-[12px] font-semibold">A few details will help refine this</div>
-                    <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
-                      Question {writeQuestionIndex + 1} of {writeQuestions.length}
-                    </div>
-                  </div>
-                  {activeQuestion && (
-                    <fieldset className="min-w-0 text-left">
-                      <legend className="mb-2 text-[11px] font-medium leading-relaxed">
-                        {activeQuestion.question}
-                      </legend>
-                      {activeQuestion.context && (
-                        <p className="mb-2 text-left text-[10px] leading-relaxed text-[var(--text-muted)]">
-                          {activeQuestion.context}
-                        </p>
-                      )}
-                      <div className="space-y-1.5">
-                        {[
-                          ...activeQuestion.options.filter((option) => option.toLowerCase() !== 'other'),
-                          'Other',
-                        ].map((option, index) => {
-                          const optionId = `assist-question-${activeQuestion.id}-${index}`
-                          const isOtherOption = option === 'Other'
-                          return (
-                            <label
-                              key={optionId}
-                              htmlFor={optionId}
-                              className="flex cursor-pointer items-start gap-2 rounded-md border border-[var(--border-subtle)] px-2.5 py-2 text-left text-[11px] hover:bg-[var(--bg-hover)] has-[:checked]:border-[var(--accent-brown)] has-[:checked]:bg-[var(--bg-hover)]"
-                            >
-                              <input
-                                id={optionId}
-                                type="radio"
-                                name={`assist-question-${activeQuestion.id}`}
-                                value={option}
-                                checked={isOtherOption ? activeQuestionIsOther : activeQuestionAnswer === option}
-                                onChange={() => setWriteAnswers((previous) => ({
-                                  ...previous,
-                                  [activeQuestion.id]: isOtherOption ? 'other' : option,
-                                }))}
-                                className="mt-0.5 size-3.5 shrink-0"
-                                style={{ accentColor: 'var(--accent-brown)' }}
-                              />
-                              <span>{option}</span>
-                            </label>
-                          )
-                        })}
-                      </div>
-                      {activeQuestionIsOther && (
-                        <input
-                          type="text"
-                          value={activeQuestionOtherValue}
-                          maxLength={2000}
-                          onChange={(event) => setWriteAnswers((previous) => ({
-                            ...previous,
-                            [activeQuestion.id]: `other:${event.target.value}`,
-                          }))}
-                          placeholder="Type your answer…"
-                          aria-label={`Other answer for ${activeQuestion.question}`}
-                          className="mt-2 w-full rounded-md border border-[var(--border-subtle)] bg-transparent px-2.5 py-2 text-left text-[11px] outline-none focus:border-[var(--accent-brown)]"
-                        />
-                      )}
-                    </fieldset>
-                  )}
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <div className="flex items-center gap-1">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={writeQuestionIndex === 0}
-                        onClick={() => setWriteQuestionIndex((index) => Math.max(0, index - 1))}
-                      >
-                        Back
-                      </Button>
-                      <Button type="button" variant="ghost" size="sm" onClick={cancelQuestionnaire}>
-                        Cancel
-                      </Button>
-                    </div>
-                    {writeQuestionIndex < writeQuestions.length - 1 ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={!activeQuestion || !isQuestionComplete(activeQuestion)}
-                        onClick={() => setWriteQuestionIndex((index) => index + 1)}
-                      >
-                        Next
-                      </Button>
-                    ) : (
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={!questionnaireComplete || isWorking}
-                        onClick={submitQuestionnaire}
-                      >
-                        {questionnaireMode === 'write'
-                          ? 'Continue writing'
-                          : questionnaireMode === 'edit'
-                            ? 'Refine edit'
-                            : 'Send answers'}
-                      </Button>
-                    )}
-                  </div>
-                </PopoverContent>
-              </Popover>
+              <AgentQuestionnaire
+                key={questionnaireRequest?.clarificationId ?? 'questionnaire'}
+                questions={writeQuestions}
+                answers={writeAnswers}
+                open={questionnaireOpen}
+                mode={questionnaireMode}
+                onOpenChange={setQuestionnaireOpen}
+                onAnswer={(id, answer) => setWriteAnswers((previous) => ({ ...previous, [id]: answer }))}
+                onSubmit={submitQuestionnaire}
+                onCancel={cancelQuestionnaire}
+              />
             ) : isWorking ? (
               <InputGroupButton
                 type="button"

@@ -40,3 +40,5 @@ Use the descriptions in AVAILABLE_CONTEXT manifests to determine relevance.
 - Refer to manifests by their section headers: CHARACTERS, CHAPTERS, STYLES.
 - context_needed should contain ONLY the exact filename (e.g., "elara_vance.md" or "cinematic.md" or "cinematic"), NOT full relative paths (like "characters/elara_vance.md" or "styles/cinematic.md").
 
+CLARIFICATION:
+If an unresolved choice would materially change the edit plan, ask a concise clarifying question before planning. Do not ask about details already present or safely inferable from the request and document context; use a reasonable default for minor preferences.

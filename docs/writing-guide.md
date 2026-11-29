@@ -31,6 +31,14 @@ This separation means the AI doesn't need to read every file in your workspace f
 
 > For a detailed walkthrough of using Edit and Chat modes, see [AI Assist](./ai-assist.md).
 
+## Clarifying questions
+
+User-facing agents may pause for a bounded questionnaire when an unresolved choice would materially change the result. They do not ask about details already present or safely inferable from the request and workspace context; minor preferences use reasonable defaults.
+
+Clarification answers are tied to the current session and request, expire, and can be cancelled. A resumed request continues the same agent turn with the validated answers. Clarification is separate from scene approval, which authorizes drafting or insertion, and from evaluation feedback, which reviews a completed candidate.
+
+The prose evaluator may report `clarification_needed` when context is insufficient for a confident review. This is advisory metadata only: it does not pause generation, block a draft, or directly ask the user.
+
 ## Workspace File Structure
 
 The code auto-discovers folders and files in your workspace. Any top-level subfolder is treated as a content category. The AI reads files from these folders to ground its responses.

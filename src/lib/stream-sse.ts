@@ -41,6 +41,11 @@ export function normalizeAssistEvent(data: Record<string, unknown>): AssistStrea
     model: typeof data.model_used === 'string' ? data.model_used : undefined,
   }
   if (status === 'write_stage_completed') return { type: 'stage_completed', stage: String(data.stage ?? 'write'), output: typeof data.output === 'string' ? data.output : undefined }
+  if (status === 'questionnaire' || status === 'write_questionnaire') return {
+    type: 'questionnaire',
+    clarificationId: typeof data.clarification_id === 'string' ? data.clarification_id : undefined,
+    questions: Array.isArray(data.questions) ? data.questions : [],
+  }
   if (status === 'write_evaluation_started') return { type: 'evaluation_started' }
   if (status === 'write_evaluation_completed' && data.evaluation && typeof data.evaluation === 'object') {
     return {
@@ -49,6 +54,7 @@ export function normalizeAssistEvent(data: Record<string, unknown>): AssistStrea
     }
   }
   if (status === 'write_evaluation_failed') return { type: 'evaluation_failed', message: String(data.message ?? 'Evaluation failed.') }
+  if (status === 'write_evaluation_clarification_needed') return { type: 'evaluation_failed', message: 'Evaluation is limited because some context is missing; the draft remains available.' }
   if (status === 'write_evaluation_skipped') return { type: 'evaluation_skipped' }
   if (status === 'write_rewrite_candidate') return {
     type: 'rewrite_candidate',

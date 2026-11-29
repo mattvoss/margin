@@ -1,10 +1,24 @@
 import { createOpenAI } from '@ai-sdk/openai'
-import { isStepCount, ToolLoopAgent, tool } from 'ai'
+import { hasToolCall, isStepCount, ToolLoopAgent, tool } from 'ai'
 import { z } from 'zod'
 import { isReferenceablePath, type ReferenceFile } from '../lib/fileMentions'
 import { createSearchMemoryTool, type MemoryToolContext } from './memory-tool.server'
+import { clarificationQuestionsSchema } from '../lib/clarification'
 
 const MAX_REFERENCE_CHARS = 20_000
+
+const clarificationTools = {
+  ask_user: tool({
+    description: 'Pause and ask the writer up to four important questions before proceeding.',
+    inputSchema: clarificationQuestionsSchema.refine((value) => value.questions.length <= 4),
+    outputSchema: z.object({ answers: z.record(z.string(), z.string()) }),
+  }),
+  proceed_after_clarification: tool({
+    description: 'Continue because the scene request is clear or clarification answers are complete.',
+    inputSchema: z.object({}),
+    execute: async () => ({ proceed: true }),
+  }),
+}
 
 export interface SceneAgentEndpoint {
   model: string
@@ -56,6 +70,7 @@ export function createScenePlannerAgent(input: {
       `Available files:\n${pathList.length ? pathList.join('\n') : '(none)'}`,
     ].join('\n\n'),
     tools: {
+      ...clarificationTools,
       read_workspace_file: tool({
         description:
           'Read a Markdown file from the current workspace when more story context is needed. This tool cannot modify files.',
@@ -80,13 +95,13 @@ export function createScenePlannerAgent(input: {
       }),
       ...(input.memory ? { search_memory: createSearchMemoryTool(input.memory) } : {}),
     },
-    stopWhen: isStepCount(input.memory ? 8 : 6),
+    stopWhen: [hasToolCall('ask_user'), hasToolCall('proceed_after_clarification'), isStepCount(input.memory ? 8 : 6)],
     temperature: 0.7,
     maxOutputTokens: 4096,
   })
 }
 
-/** A distinct, no-tool agent that writes prose only after explicit approval. */
+/** A distinct drafting agent that writes prose only after explicit approval. */
 export function createSceneDraftingAgent(input: {
   endpoint: SceneAgentEndpoint
   instructions: string
@@ -94,7 +109,8 @@ export function createSceneDraftingAgent(input: {
   return new ToolLoopAgent({
     model: endpointModel(input.endpoint),
     instructions: input.instructions,
-    stopWhen: isStepCount(1),
+    tools: clarificationTools,
+    stopWhen: [hasToolCall('ask_user'), hasToolCall('proceed_after_clarification'), isStepCount(2)],
     temperature: 0.8,
   })
 }

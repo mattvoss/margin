@@ -71,4 +71,23 @@ describe('normalizeAssistEvent', () => {
       type: 'rewrite_candidate', output: 'Revised.', iterations: 2,
     })
   })
+
+  it('normalizes clarification questionnaires without exposing internal tool calls', () => {
+    expect(normalizeAssistEvent({
+      status: 'questionnaire',
+      clarification_id: 'clarification-1',
+      questions: [{ id: 'tone', question: 'Which tone?', options: ['Quiet', 'Tense'] }],
+    })).toEqual({
+      type: 'questionnaire',
+      clarificationId: 'clarification-1',
+      questions: [{ id: 'tone', question: 'Which tone?', options: ['Quiet', 'Tense'] }],
+    })
+  })
+
+  it('keeps evaluator clarification advisory and non-blocking', () => {
+    expect(normalizeAssistEvent({ status: 'write_evaluation_clarification_needed' })).toEqual({
+      type: 'evaluation_failed',
+      message: 'Evaluation is limited because some context is missing; the draft remains available.',
+    })
+  })
 })

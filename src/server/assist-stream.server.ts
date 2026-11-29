@@ -31,16 +31,24 @@ import {
 } from './harness.server'
 import {
   clearHarnessSession,
+  getPendingSceneClarification,
+  getPendingAssistClarification,
   getPendingWriteClarification,
   getHarnessSession,
   getWorkspaceAiLogs,
   registerController,
   restorePendingWriteClarification,
+  restorePendingSceneClarification,
+  restorePendingAssistClarification,
   releaseController,
   savePendingWriteClarification,
+  savePendingSceneClarification,
+  savePendingAssistClarification,
   saveSimpleAiLog,
   setHarnessSession,
   takePendingWriteClarification,
+  takePendingSceneClarification,
+  takePendingAssistClarification,
   type PendingWriteClarification,
 } from './sessions.server'
 import { readWorkspaceFile, requestSettings, requestWorkspaceDir, writeWorkspaceFile } from './storage.server'
@@ -91,16 +99,20 @@ import type {
   WritingModelReview,
 } from '../lib/writingEvaluation'
 import { checkEnglishStyle } from './english-style-checker.server'
-
-interface WriteClarificationQuestion {
-  id: string
-  question: string
-  context?: string
-  options: string[]
-}
+import {
+  normalizeClarificationQuestions,
+  validateClarificationAnswers,
+} from '../lib/clarification'
 
 const MAX_WRITE_CLARIFICATION_ROUNDS = 4
 const THINKING_OUTPUT_RESERVE = 2000
+
+class ClarificationPausedError extends Error {
+  constructor() {
+    super('Clarification requested.')
+    this.name = 'ClarificationPausedError'
+  }
+}
 
 /** `maxOutputTokens` includes reasoning tokens on thinking models. */
 function generationBudget(
@@ -122,74 +134,12 @@ function messageChars(messages: ModelMessage[]): number {
     if (typeof message.content === 'string') return total + message.content.length
     return total + message.content.reduce((length, part) => {
       if (typeof part === 'string') return length + part.length
-      if ('text' in part && typeof part.text === 'string') return length + part.text.length
+      if (part && typeof part === 'object' && 'text' in part && typeof part.text === 'string') return length + part.text.length
       return length
     }, 0)
   }, 0)
 }
 
-function normalizeWriteClarificationQuestions(input: unknown): WriteClarificationQuestion[] {
-  if (!input || typeof input !== 'object') return []
-  const questions = (input as { questions?: unknown }).questions
-  if (!Array.isArray(questions) || questions.length < 1 || questions.length > 12) return []
-  const normalized = questions.flatMap((item): WriteClarificationQuestion[] => {
-    if (!item || typeof item !== 'object') return []
-    const raw = item as Record<string, unknown>
-    if (
-      typeof raw.id !== 'string' || !/^[A-Za-z0-9_-]{1,48}$/.test(raw.id) ||
-      typeof raw.question !== 'string' || !raw.question.trim() || raw.question.length > 400 ||
-      !Array.isArray(raw.options)
-    ) return []
-    const options = [...new Set(
-      raw.options
-        .filter((option): option is string => typeof option === 'string')
-        .map((option) => option.trim())
-        .filter((option) => option && option.length <= 200 && option.toLowerCase() !== 'other'),
-    )]
-    if (options.length < 2 || options.length > 4) return []
-    const context = typeof raw.context === 'string' ? raw.context.trim().slice(0, 400) : ''
-    return [{
-      id: raw.id,
-      question: raw.question.trim(),
-      ...(context ? { context } : {}),
-      options,
-    }]
-  })
-  if (
-    normalized.length !== questions.length ||
-    new Set(normalized.map((question) => question.id)).size !== normalized.length
-  ) return []
-  return normalized
-}
-
-function validateWriteClarificationAnswers(
-  questions: WriteClarificationQuestion[],
-  rawAnswers: unknown,
-): { byId: Record<string, string>; byQuestion: Record<string, string> } {
-  if (!rawAnswers || typeof rawAnswers !== 'object' || Array.isArray(rawAnswers)) {
-    throw new Error('Clarification answers are required.')
-  }
-  const input = rawAnswers as Record<string, unknown>
-  const expectedIds = new Set(questions.map((question) => question.id))
-  const submittedIds = Object.keys(input)
-  if (
-    submittedIds.length !== questions.length ||
-    submittedIds.some((id) => !expectedIds.has(id))
-  ) {
-    throw new Error('The clarification answers do not match the pending questions.')
-  }
-  const byId = Object.create(null) as Record<string, string>
-  const byQuestion = Object.create(null) as Record<string, string>
-  for (const question of questions) {
-    const answer = input[question.id]
-    if (typeof answer !== 'string' || !answer.trim() || answer.length > 2000) {
-      throw new Error('Each clarification question needs an answer under 2,000 characters.')
-    }
-    byId[question.id] = answer.trim()
-    byQuestion[question.question] = answer.trim()
-  }
-  return { byId, byQuestion }
-}
 
 export function runSimpleAssist(payload: SimpleAssistRequest, request: Request): Response {
   const ctrl = payload.session_id ? registerController(payload.session_id) : new AbortController()
@@ -205,6 +155,56 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
       let systemPrompt = ''
       let userPrompt = ''
       let claimedWriteClarification: PendingWriteClarification | null = null
+      let claimedSceneClarification: import('./sessions.server').PendingSceneClarification | null = null
+      let claimedAssistClarification: import('./sessions.server').PendingAssistClarification | null = null
+      let pendingAssist: import('./sessions.server').PendingAssistClarification | null = null
+      let clarificationPaused = false
+
+      const continuationMessages = (messages: ModelMessage[], pending: import('./sessions.server').PendingAssistClarification | null): ModelMessage[] => {
+        if (!pending) return messages
+        const questions = normalizeClarificationQuestions(pending.toolInput)
+        const answers = validateClarificationAnswers(questions, payload.clarification_answers)
+        return [
+          ...(pending.messages as ModelMessage[]),
+          {
+            role: 'tool',
+            content: [{
+              type: 'tool-result',
+              toolCallId: pending.toolCallId,
+              toolName: 'ask_user',
+              output: { type: 'json', value: { answers } },
+            }],
+          } as unknown as ModelMessage,
+        ]
+      }
+
+      const pauseForClarification = async (input: {
+        mode: 'edit' | 'chat'
+        stage: 'planner' | 'writer' | 'chat'
+        messages: ModelMessage[]
+        responseMessages: unknown[] | PromiseLike<unknown[]>
+        toolCall: { toolCallId: string; input: unknown }
+        context: string
+      }): Promise<never> => {
+        const questions = normalizeClarificationQuestions(input.toolCall.input)
+        if (!questions.length) throw new Error('The agent returned an invalid questionnaire.')
+        if ((pendingAssist?.rounds ?? 0) >= 4) throw new Error('The agent reached its clarification limit. Please refine the request and try again.')
+        const saved = savePendingAssistClarification({
+          mode: input.mode,
+          stage: input.stage,
+          sessionId: payload.session_id,
+          originalMessage: payload.message,
+          context: input.context,
+          messages: [...input.messages, ...(await input.responseMessages)],
+          answers: pendingAssist?.answers ?? {},
+          rounds: (pendingAssist?.rounds ?? 0) + 1,
+          toolCallId: input.toolCall.toolCallId,
+          toolInput: { questions },
+        })
+        clarificationPaused = true
+        send({ status: 'questionnaire', clarification_id: saved.id, questions })
+        throw new ClarificationPausedError()
+      }
       const editMode = payload.selected_text ? 'replace' : 'insert'
       try {
         const settings = await requestSettings(request)
@@ -218,6 +218,24 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           : null
         const mode = payload.mode.trim().toLowerCase()
         const agentConfig = (agentMode: AgentMode, id: string) => agentSettingsFor(settings, agentMode, id)
+        pendingAssist = (payload.clarification_id && (mode === 'edit' || mode === 'chat'))
+          ? getPendingAssistClarification(payload.clarification_id, payload.session_id)
+          : null
+        if (payload.clarification_id && mode !== 'write' && !pendingAssist) {
+          throw new Error('That clarification request expired or is no longer available. Please retry the request.')
+        }
+        if (pendingAssist && pendingAssist.originalMessage !== payload.message) {
+          throw new Error('The clarification request does not match this request.')
+        }
+        if (pendingAssist) {
+          const questions = normalizeClarificationQuestions(pendingAssist.toolInput)
+          const answers = validateClarificationAnswers(questions, payload.clarification_answers)
+          if (!takePendingAssistClarification(pendingAssist.id, payload.session_id)) {
+            throw new Error('That clarification request has already been submitted.')
+          }
+          claimedAssistClarification = pendingAssist
+          ;(payload as SimpleAssistRequest).clarification_answers = answers
+        }
         const questionnaireAnswers = payload.clarification_answers ?? payload.write_answers
         const answerLines = Object.entries(questionnaireAnswers ?? {}).map(([question, answer]) =>
           `${question}: ${Array.isArray(answer) ? answer.join(', ') : answer}`,
@@ -586,6 +604,15 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           send({ status: 'generating' })
           const promptName = isPlannerDraft ? 'scene-drafter.md' : 'scene-planner.md'
           const plannerPrompt = await loadSimplePrompt(promptName).catch(() => '')
+          const pendingScene = payload.clarification_id
+            ? getPendingSceneClarification(payload.clarification_id, payload.session_id)
+            : null
+          if (payload.clarification_id && !pendingScene) {
+            throw new Error('That clarification request expired or is no longer available. Please retry the scene request.')
+          }
+          if (pendingScene && pendingScene.originalMessage !== payload.message) {
+            throw new Error('The clarification request does not match this scene request.')
+          }
           const plannerLogs = isPlannerDraft
             ? plannerSessionLogs
             : await getWorkspaceAiLogs(ws, payload.session_id).catch(() => [])
@@ -628,8 +655,35 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           let totalPromptTokens = 0
           let completionTokens = 0
           const toolCalls: Array<Record<string, unknown>> = []
-          const agentResult = await agent.stream({
-            messages: plannerMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[],
+           const sceneMessages = pendingScene
+             ? [
+                 ...(pendingScene.messages as ModelMessage[]),
+                 {
+                   role: 'tool' as const,
+                   content: [{
+                     type: 'tool-result' as const,
+                     toolCallId: pendingScene.toolCallId,
+                     toolName: 'ask_user',
+                     input: pendingScene.toolInput,
+                     output: {
+                       type: 'json' as const,
+                       value: {
+                         answers: validateClarificationAnswers(
+                           normalizeClarificationQuestions(pendingScene.toolInput),
+                           payload.clarification_answers,
+                         ),
+                       },
+                     },
+                   }],
+                 } as unknown as ModelMessage,
+               ]
+             : plannerMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[]
+           if (pendingScene && !takePendingSceneClarification(pendingScene.id, payload.session_id)) {
+             throw new Error('That clarification request has already been submitted.')
+           }
+           claimedSceneClarification = pendingScene
+           const agentResult = await agent.stream({
+             messages: sceneMessages,
             abortSignal: signal,
             onToolExecutionStart: ({ toolCall }) => {
               const call = toolCall as { toolName?: unknown; input?: unknown }
@@ -664,7 +718,28 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               send({ status: 'thinking_chunk', chunk: part.text })
             }
           }
-          const output = (await agentResult.text).trim() || fullPlanner
+           const sceneSteps = await agentResult.steps
+           const clarificationCall = sceneSteps.flatMap((step) => step.toolCalls).find((call) => call.toolName === 'ask_user')
+           if (clarificationCall) {
+             const questions = normalizeClarificationQuestions(clarificationCall.input)
+             if (!questions.length) throw new Error('The scene agent returned an invalid questionnaire.')
+             if ((pendingScene?.rounds ?? 0) >= 4) throw new Error('The scene agent reached its clarification limit. Please refine the request and try again.')
+             const saved = savePendingSceneClarification({
+               mode: isPlannerDraft ? 'planner_draft' : 'planner',
+               sessionId: payload.session_id,
+               originalMessage: payload.message,
+               context: userPrompt,
+               messages: [...sceneMessages, ...(await agentResult.responseMessages)],
+               answers: pendingScene?.answers ?? {},
+               rounds: (pendingScene?.rounds ?? 0) + 1,
+               toolCallId: clarificationCall.toolCallId,
+               toolInput: { questions },
+             })
+             send({ status: 'questionnaire', clarification_id: saved.id, questions })
+             c.close()
+             return
+           }
+           const output = (await agentResult.text).trim() || fullPlanner
           const refFiles = tagged.map((path) => ({
             path,
             name: payload.available_files.find((file) => file.path === path)?.name ?? path.split('/').pop() ?? path,
@@ -724,9 +799,9 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           const clarificationRound = pending?.rounds ?? 0
 
           if (pending) {
-            const questions = normalizeWriteClarificationQuestions(pending.toolInput)
+            const questions = normalizeClarificationQuestions(pending.toolInput)
             if (!questions.length) throw new Error('The pending clarification request is invalid.')
-            const submitted = validateWriteClarificationAnswers(
+            const submittedById = validateClarificationAnswers(
               questions,
               payload.clarification_answers ?? payload.write_answers,
             )
@@ -734,15 +809,18 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               throw new Error('That clarification request has already been submitted.')
             }
             claimedWriteClarification = pending
-            clarificationAnswers = { ...clarificationAnswers, ...submitted.byQuestion }
+            clarificationAnswers = {
+              ...clarificationAnswers,
+              ...Object.fromEntries(questions.map((question) => [question.question, submittedById[question.id]])),
+            }
             const pendingCalls = pending.toolCalls ?? [{ toolCallId: pending.toolCallId, toolInput: pending.toolInput }]
             clarificationMessages = [
               ...(pending.messages as ModelMessage[]),
               {
                 role: 'tool',
                 content: pendingCalls.map((call) => {
-                  const callQuestions = normalizeWriteClarificationQuestions(call.toolInput)
-                  const answers = Object.fromEntries(callQuestions.map((question) => [question.id, submitted.byId[question.id]]))
+                  const callQuestions = normalizeClarificationQuestions(call.toolInput)
+                  const answers = Object.fromEntries(callQuestions.map((question) => [question.id, submittedById[question.id]]))
                   return {
                     type: 'tool-result' as const,
                     toolCallId: call.toolCallId,
@@ -834,7 +912,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               // tools in one turn. Asking is the safe, reversible action;
               // proceeding would silently discard the unanswered questions.
               const questionnaireCalls = askCalls.flatMap((call) => {
-                const questions = normalizeWriteClarificationQuestions(call.input)
+                const questions = normalizeClarificationQuestions(call.input)
                 return questions.length ? [{ call, questions }] : []
               })
               const multipleQuestionnaires = questionnaireCalls.length > 1
@@ -1106,6 +1184,12 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                       result: JSON.stringify(modelReview, null, 2),
                       thinking: evaluation.reasoningText ?? '',
                     })
+                    if (modelReview.clarification_needed) {
+                      send({
+                        status: 'write_evaluation_clarification_needed',
+                        clarification: modelReview.clarification_needed,
+                      })
+                    }
                     activeEvaluationSubagent = null
                   }
 
@@ -1124,7 +1208,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
 
                   const actionableFindings = [
                     ...deterministicChecks.filter(check => check.status !== 'pass'),
-                    ...(modelReview?.findings ?? []),
+                    ...(modelReview?.findings.filter((finding) => finding.severity === 'warning') ?? []),
                     ...predictablePattern.spans,
                     ...(styleChecks?.checks ?? []).filter(check => check.status === 'warning'),
                   ]
@@ -1382,11 +1466,23 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             memory: { workspaceKey: ws, config: memoryConfig(process.env, settings) },
           })
           const result = await agent.generate({
-            messages: plannerMsgs.messages.filter(
-              (message) => message.role !== 'system',
-            ) as ModelMessage[],
+            messages: continuationMessages(
+              plannerMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[],
+              pendingAssist?.stage === 'planner' ? pendingAssist : null,
+            ),
             abortSignal: signal,
           })
+          const plannerClarification = result.steps.flatMap((step) => step.toolCalls).find((call) => call.toolName === 'ask_user')
+          if (plannerClarification) {
+            await pauseForClarification({
+              mode: 'edit',
+              stage: 'planner',
+              messages: continuationMessages(plannerMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[], pendingAssist?.stage === 'planner' ? pendingAssist : null),
+              responseMessages: result.responseMessages,
+              toolCall: plannerClarification,
+              context: userPrompt,
+            })
+          }
           const filteredPlan = splitThinkingTags(
             result.text,
             client.isThinking,
@@ -1528,13 +1624,26 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
              console.log(JSON.stringify({ event: 'assist_logprobs_requested', stage: 'edit:writer', provider: client.providerName }))
            }
            const result = await agent.stream({
-            messages: writerMsgs.messages.filter(
-              (message) => message.role !== 'system',
-            ) as ModelMessage[],
+             messages: continuationMessages(
+               writerMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[],
+               pendingAssist?.stage === 'writer' ? pendingAssist : null,
+             ),
             abortSignal: signal,
             ...(payload.show_logprobs ? { providerOptions: logprobProviderOptions(client.providerName) } : {}),
-          })
-          for await (const part of result.fullStream) {
+           })
+           const writerSteps = await result.steps
+           const writerClarification = writerSteps.flatMap((step) => step.toolCalls).find((call) => call.toolName === 'ask_user')
+           if (writerClarification) {
+             await pauseForClarification({
+               mode: 'edit',
+               stage: 'writer',
+               messages: continuationMessages(writerMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[], pendingAssist?.stage === 'writer' ? pendingAssist : null),
+               responseMessages: result.responseMessages,
+               toolCall: writerClarification,
+               context: userPrompt,
+             })
+           }
+           for await (const part of result.fullStream) {
             if (signal.aborted) break
             if (part.type === 'text-delta') {
               const filtered = thinkingFilter.push(part.text)
@@ -1694,12 +1803,25 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
              console.log(JSON.stringify({ event: 'assist_logprobs_requested', stage: 'chat', provider: client.providerName }))
            }
            const result = await agent.stream({
-            messages: chatMsgs.messages.filter(
-              (message) => message.role !== 'system',
-            ) as ModelMessage[],
+             messages: continuationMessages(
+               chatMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[],
+               pendingAssist?.stage === 'chat' ? pendingAssist : null,
+             ),
             abortSignal: signal,
               ...(payload.show_logprobs ? { providerOptions: logprobProviderOptions(client.providerName) } : {}),
-          })
+           })
+           const chatSteps = await result.steps
+           const chatClarification = chatSteps.flatMap((step) => step.toolCalls).find((call) => call.toolName === 'ask_user')
+           if (chatClarification) {
+             await pauseForClarification({
+               mode: 'chat',
+               stage: 'chat',
+               messages: continuationMessages(chatMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[], pendingAssist?.stage === 'chat' ? pendingAssist : null),
+               responseMessages: result.responseMessages,
+               toolCall: chatClarification,
+               context: userPrompt,
+             })
+           }
           for await (const part of result.fullStream) {
             if (signal.aborted) break
             if (part.type === 'text-delta') {
@@ -2047,8 +2169,18 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
         if (!finalized) await runPostProcess()
         c.close()
       } catch (e) {
+        if (e instanceof ClarificationPausedError) {
+          c.close()
+          return
+        }
         if (!signal.aborted && claimedWriteClarification) {
           restorePendingWriteClarification(claimedWriteClarification)
+        }
+        if (!signal.aborted && claimedSceneClarification) {
+          restorePendingSceneClarification(claimedSceneClarification)
+        }
+        if (!signal.aborted && claimedAssistClarification && !clarificationPaused) {
+          restorePendingAssistClarification(claimedAssistClarification)
         }
         if (signal.aborted) {
           try {

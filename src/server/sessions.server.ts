@@ -128,13 +128,30 @@ export interface PendingWriteClarification {
   toolCalls?: Array<{ toolCallId: string; toolInput: unknown }>
 }
 
+export interface PendingSceneClarification extends PendingWriteClarification {
+  mode: 'planner' | 'planner_draft'
+}
+
+export interface PendingAssistClarification extends PendingWriteClarification {
+  mode: 'edit' | 'chat'
+  stage: 'planner' | 'writer' | 'chat'
+}
+
 const pendingWriteClarifications = new Map<string, PendingWriteClarification>()
+const pendingSceneClarifications = new Map<string, PendingSceneClarification>()
+const pendingAssistClarifications = new Map<string, PendingAssistClarification>()
 const PENDING_CLARIFICATION_TTL_MS = 15 * 60 * 1000
 const MAX_PENDING_CLARIFICATIONS = 256
 
 function prunePendingWriteClarifications(now = Date.now()): void {
   for (const [id, pending] of pendingWriteClarifications) {
     if (pending.expiresAt <= now) pendingWriteClarifications.delete(id)
+  }
+  for (const [id, pending] of pendingSceneClarifications) {
+    if (pending.expiresAt <= now) pendingSceneClarifications.delete(id)
+  }
+  for (const [id, pending] of pendingAssistClarifications) {
+    if (pending.expiresAt <= now) pendingAssistClarifications.delete(id)
   }
 }
 
@@ -198,6 +215,73 @@ export function clearPendingWriteClarifications(sessionId: string | null): void 
   }
 }
 
+export function savePendingSceneClarification(
+  pending: Omit<PendingSceneClarification, 'id' | 'expiresAt'>,
+): PendingSceneClarification {
+  prunePendingWriteClarifications()
+  const saved = { ...pending, id: randomUUID(), expiresAt: Date.now() + PENDING_CLARIFICATION_TTL_MS }
+  pendingSceneClarifications.set(saved.id, saved)
+  return saved
+}
+
+export function takePendingSceneClarification(id: string, sessionId: string | null): PendingSceneClarification | null {
+  prunePendingWriteClarifications()
+  const pending = pendingSceneClarifications.get(id)
+  if (!pending || pending.sessionId !== sessionId) return null
+  pendingSceneClarifications.delete(id)
+  return pending
+}
+
+export function restorePendingSceneClarification(pending: PendingSceneClarification): void {
+  prunePendingWriteClarifications()
+  if (pending.expiresAt > Date.now()) pendingSceneClarifications.set(pending.id, pending)
+}
+
+export function getPendingSceneClarification(id: string, sessionId: string | null): PendingSceneClarification | null {
+  prunePendingWriteClarifications()
+  const pending = pendingSceneClarifications.get(id)
+  return pending?.sessionId === sessionId ? pending : null
+}
+
+export function clearPendingSceneClarifications(sessionId: string | null): void {
+  for (const [id, pending] of pendingSceneClarifications) {
+    if (pending.sessionId === sessionId) pendingSceneClarifications.delete(id)
+  }
+}
+
+export function savePendingAssistClarification(
+  pending: Omit<PendingAssistClarification, 'id' | 'expiresAt'>,
+): PendingAssistClarification {
+  prunePendingWriteClarifications()
+  const saved = { ...pending, id: randomUUID(), expiresAt: Date.now() + PENDING_CLARIFICATION_TTL_MS }
+  pendingAssistClarifications.set(saved.id, saved)
+  return saved
+}
+
+export function getPendingAssistClarification(id: string, sessionId: string | null): PendingAssistClarification | null {
+  prunePendingWriteClarifications()
+  const pending = pendingAssistClarifications.get(id)
+  return pending?.sessionId === sessionId ? pending : null
+}
+
+export function takePendingAssistClarification(id: string, sessionId: string | null): PendingAssistClarification | null {
+  const pending = getPendingAssistClarification(id, sessionId)
+  if (!pending) return null
+  pendingAssistClarifications.delete(id)
+  return pending
+}
+
+export function restorePendingAssistClarification(pending: PendingAssistClarification): void {
+  prunePendingWriteClarifications()
+  if (pending.expiresAt > Date.now()) pendingAssistClarifications.set(pending.id, pending)
+}
+
+export function clearPendingAssistClarifications(sessionId: string | null): void {
+  for (const [id, pending] of pendingAssistClarifications) {
+    if (pending.sessionId === sessionId) pendingAssistClarifications.delete(id)
+  }
+}
+
 export function registerController(sessionId: string): AbortController {
   const c = new AbortController()
   activeControllers.set(sessionId, c)
@@ -206,6 +290,8 @@ export function registerController(sessionId: string): AbortController {
 
 export function stopSession(sessionId: string): boolean {
   clearPendingWriteClarifications(sessionId)
+  clearPendingSceneClarifications(sessionId)
+  clearPendingAssistClarifications(sessionId)
   const c = activeControllers.get(sessionId)
   if (!c) return false
   try {
@@ -256,6 +342,8 @@ export async function saveSimpleAiLog(
 
 export async function deleteSessionLogs(sessionId: string, workspaceDir?: string): Promise<void> {
   clearPendingWriteClarifications(sessionId)
+  clearPendingSceneClarifications(sessionId)
+  clearPendingAssistClarifications(sessionId)
   const dir = await logsDir(workspaceDir)
   try {
     await rm(join(dir, `${sessionId}.json`), { force: true })

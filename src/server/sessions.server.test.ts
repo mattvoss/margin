@@ -2,10 +2,16 @@
 import { describe, expect, it } from 'vitest'
 import {
   clearPendingWriteClarifications,
+  getPendingSceneClarification,
+  getPendingAssistClarification,
   getPendingWriteClarification,
   savePendingWriteClarification,
+  savePendingSceneClarification,
+  savePendingAssistClarification,
   stopSession,
   takePendingWriteClarification,
+  takePendingSceneClarification,
+  takePendingAssistClarification,
 } from './sessions.server'
 
 describe('pending write clarifications', () => {
@@ -91,5 +97,44 @@ describe('pending write clarifications', () => {
     pending.expiresAt = Date.now() - 1
 
     expect(takePendingWriteClarification(pending.id, pending.sessionId)).toBeNull()
+  })
+})
+
+describe('pending scene clarifications', () => {
+  it('binds scene clarification turns to a session and consumes them once', () => {
+    const pending = savePendingSceneClarification({
+      mode: 'planner',
+      sessionId: 'scene-session',
+      originalMessage: 'Plan the reveal.',
+      context: 'Scene context.',
+      messages: [],
+      answers: {},
+      rounds: 1,
+      toolCallId: 'scene-call',
+      toolInput: { questions: [{ id: 'reveal', question: 'Reveal?', options: ['Now', 'Later'] }] },
+    })
+    expect(getPendingSceneClarification(pending.id, 'other-session')).toBeNull()
+    expect(takePendingSceneClarification(pending.id, 'scene-session')?.mode).toBe('planner')
+    expect(takePendingSceneClarification(pending.id, 'scene-session')).toBeNull()
+  })
+})
+
+describe('pending assist clarifications', () => {
+  it('tracks the mode and stage for resumable edit/chat turns', () => {
+    const pending = savePendingAssistClarification({
+      mode: 'chat',
+      stage: 'chat',
+      sessionId: 'chat-session',
+      originalMessage: 'Help me choose a direction.',
+      context: 'Conversation context.',
+      messages: [],
+      answers: {},
+      rounds: 1,
+      toolCallId: 'chat-call',
+      toolInput: { questions: [] },
+    })
+    expect(getPendingAssistClarification(pending.id, 'chat-session')?.stage).toBe('chat')
+    expect(takePendingAssistClarification(pending.id, 'chat-session')?.mode).toBe('chat')
+    expect(takePendingAssistClarification(pending.id, 'chat-session')).toBeNull()
   })
 })

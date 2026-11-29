@@ -45,6 +45,7 @@ import {
   type PlannerMentionOption,
 } from '../lib/scenePlannerMentions'
 import { AssistMarkdown } from './AssistMarkdown'
+import { AgentQuestionnaire, type AgentQuestion } from './AgentQuestionnaire'
 import { Button } from '@/components/ui/button'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Chat, ChatMessages } from '@/components/ui/chat'
@@ -332,7 +333,9 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [lastPromptTokens, setLastPromptTokens] = useState(0)
   const [lastCompletionTokens, setLastCompletionTokens] = useState(0)
-  const [assistRun, dispatchAssistRun] = useReducer(reduceAssistStream, initialAssistRunState)
+  const [clarification, setClarification] = useState<{ id: string; questions: AgentQuestion[]; message: string } | null>(null)
+  const [clarificationAnswers, setClarificationAnswers] = useState<Record<string, string>>({})
+  const [, dispatchAssistRun] = useReducer(reduceAssistStream, initialAssistRunState)
 
   const abortRef = useRef<AbortController | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
@@ -545,11 +548,16 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     onOpenChange(false)
   }
 
-  const handleSend = async (approvedPlan?: PlannerMessage) => {
+  const handleSend = async (
+    approvedPlan?: PlannerMessage,
+    retryMessage?: string,
+    retryClarification?: { id: string },
+    retryAnswers?: Record<string, string>,
+  ) => {
     const isDraftHandoff = !!approvedPlan
     const isDrafting = isDraftHandoff || replyAgent === 'drafter'
     const composer = plannerInputData(inputRef.current)
-    const text = isDraftHandoff ? 'Draft this scene from the approved plan.' : composer.text
+    const text = retryMessage ?? (isDraftHandoff ? 'Draft this scene from the approved plan.' : composer.text)
     if (!text || isStreaming) return
     if (!isDrafting && !resolvedChoice) {
       toast.error('Add an endpoint in Settings → Endpoints, or install an agent harness.')
@@ -637,6 +645,12 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
         active_file_path: state.currentFilePath,
         cursor_paragraph_text: cursorParagraph() || null,
         skip_planner: true,
+        ...((retryClarification ?? clarification)
+          ? {
+              clarification_id: (retryClarification ?? clarification)!.id,
+              clarification_answers: retryAnswers ?? clarificationAnswers,
+            }
+          : {}),
       }
 
       await streamSSE(
@@ -662,6 +676,19 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
               ...prev,
               { tool: String(data.tool || 'tool'), detail: String(data.detail || '') },
             ])
+          } else if (status === 'questionnaire') {
+            const questions = Array.isArray(data.questions) ? data.questions.flatMap((item) => {
+              if (!item || typeof item !== 'object') return []
+              const value = item as Record<string, unknown>
+              return typeof value.id === 'string' && typeof value.question === 'string' && Array.isArray(value.options)
+                ? [{ id: value.id, question: value.question, context: typeof value.context === 'string' ? value.context : undefined, options: value.options.filter((option): option is string => typeof option === 'string') }]
+                : []
+            }) : []
+            if (typeof data.clarification_id === 'string' && questions.length) {
+              setClarification({ id: data.clarification_id, questions, message: text })
+              setClarificationAnswers({})
+              setIsStreaming(false)
+            }
           } else if (status === 'planner') {
             dispatchAssistRun({ type: 'stage_completed', stage: isDrafting ? 'drafter' : 'planner', output: typeof data.output === 'string' ? data.output : undefined, reasoning: typeof data.thinking_output === 'string' ? data.thinking_output : undefined })
             if (typeof data.output === 'string' && data.output.trim()) {
@@ -1292,6 +1319,27 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
             </p>
           )}
         </div>
+        {clarification && (
+          <AgentQuestionnaire
+            key={clarification.id}
+            questions={clarification.questions}
+            answers={clarificationAnswers}
+            open
+            mode={replyAgent === 'drafter' ? 'planner_draft' : 'planner'}
+            onOpenChange={(next) => { if (!next) setClarification(null) }}
+            onAnswer={(id, answer) => setClarificationAnswers((answers) => ({ ...answers, [id]: answer }))}
+            onCancel={() => {
+              setClarification(null)
+              void apiFetch(`${API_BASE}/api/assist/simple/stop/${sessionId}`, { method: 'POST' }).catch(() => undefined)
+            }}
+            onSubmit={() => {
+              const message = clarification.message
+              const pending = clarification
+              setClarification(null)
+              void handleSend(undefined, message, pending, clarificationAnswers)
+            }}
+          />
+        )}
       </DialogContent>
     </Dialog>
   )
