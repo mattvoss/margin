@@ -111,6 +111,23 @@ describe('writing evaluation', () => {
     expect(parseWritingModelReview(JSON.stringify(review)).clarification_needed).toBeUndefined()
   })
 
+  it('accepts alternate criterion field names used by evaluator models', () => {
+    const review = {
+      ...validReview,
+      findings: [
+        { severity: 'warning', id: 'continuity', message: 'The timeline conflicts.' },
+        { severity: 'warning', category: 'character_behavior', message: 'The reaction is unsupported.' },
+        { severity: 'note', dimension: 'clarity', message: 'The action is difficult to follow.' },
+      ],
+    }
+
+    expect(parseWritingModelReview(JSON.stringify(review)).findings).toEqual([
+      expect.objectContaining({ criterion: 'continuity' }),
+      expect.objectContaining({ criterion: 'character_consistency' }),
+      expect.objectContaining({ criterion: 'prose_clarity' }),
+    ])
+  })
+
   it('omits findings with unknown criteria and reports bounded diagnostics', () => {
     const diagnostics: Array<{ type: string; [key: string]: unknown }> = []
     const review = parseWritingModelReview(JSON.stringify({
@@ -131,8 +148,25 @@ describe('writing evaluation', () => {
         criterionType: 'string',
         criterionValue: 'literary_quality',
         normalizedCriterion: 'literary_quality',
+        findingKeys: ['severity', 'criterion', 'message'],
       }),
     ])
+  })
+
+  it('reports finding keys when the criterion field is missing', () => {
+    const diagnostics: Array<{ type: string; [key: string]: unknown }> = []
+    const review = parseWritingModelReview(JSON.stringify({
+      ...validReview,
+      findings: [{ severity: 'warning', message: 'The issue is unclear.' }],
+    }), (diagnostic) => diagnostics.push(diagnostic))
+
+    expect(review.findings).toEqual([])
+    expect(diagnostics[0]).toMatchObject({
+      type: 'unknown_finding_criterion',
+      criterionType: 'undefined',
+      normalizedCriterion: '',
+      findingKeys: ['severity', 'message'],
+    })
   })
 
   it('reports schema validation codes and paths without logging response text', () => {

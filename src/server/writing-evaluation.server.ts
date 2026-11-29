@@ -18,6 +18,7 @@ export type WritingEvaluationDiagnostic =
       criterionType: string
       criterionValue?: string
       normalizedCriterion: string
+      findingKeys: string[]
     }
   | {
       type: 'schema_validation_failed'
@@ -427,14 +428,16 @@ function normalizeWritingModelReview(
         if (!finding || typeof finding !== 'object' || Array.isArray(finding)) return [finding]
         const item = finding as Record<string, unknown>
         const severity = String(item.severity ?? '').toLowerCase()
-        const criterion = normalizeCriterion(item.criterion)
+        const rawCriterion = item.criterion ?? item.criterion_id ?? item.category ?? item.dimension ?? item.id ?? item.type
+        const criterion = normalizeCriterion(rawCriterion)
         if (!writingEvaluationCriteria.includes(criterion as typeof writingEvaluationCriteria[number])) {
           onDiagnostic?.({
             type: 'unknown_finding_criterion',
             index,
-            criterionType: item.criterion === null ? 'null' : Array.isArray(item.criterion) ? 'array' : typeof item.criterion,
-            ...(typeof item.criterion === 'string' ? { criterionValue: sanitizeDiagnosticValue(item.criterion) } : {}),
+            criterionType: rawCriterion === null ? 'null' : Array.isArray(rawCriterion) ? 'array' : typeof rawCriterion,
+            ...(typeof rawCriterion === 'string' ? { criterionValue: sanitizeDiagnosticValue(rawCriterion) } : {}),
             normalizedCriterion: sanitizeDiagnosticValue(String(criterion)),
+            findingKeys: Object.keys(item).slice(0, 20),
           })
           return []
         }
