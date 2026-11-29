@@ -25,10 +25,17 @@ export const writingEvaluationFindingSchema = z.object({
   suggestion: z.string().max(500).optional(),
 })
 
+export const writingEvaluationClarificationSchema = z.object({
+  needed: z.literal(true),
+  reason: z.string().trim().min(1).max(500),
+  missing: z.array(z.string().trim().min(1).max(200)).min(1).max(4),
+})
+
 export const writingModelReviewSchema = z.object({
   summary: z.string().trim().min(1).max(1000),
   criteria: z.array(writingEvaluationCriterionSchema).length(writingEvaluationCriteria.length),
   findings: z.array(writingEvaluationFindingSchema).max(8),
+  clarification_needed: writingEvaluationClarificationSchema.optional(),
 })
 
 export const writingDeterministicCheckSchema = z.object({
@@ -96,6 +103,7 @@ export const writingEvaluationRecordSchema = z.discriminatedUnion('status', [
 export type WritingEvaluationCriterion = z.infer<typeof writingEvaluationCriterionSchema>
 export type WritingEvaluationFinding = z.infer<typeof writingEvaluationFindingSchema>
 export type WritingModelReview = z.infer<typeof writingModelReviewSchema>
+export type WritingEvaluationClarification = z.infer<typeof writingEvaluationClarificationSchema>
 export type WritingDeterministicCheck = z.infer<typeof writingDeterministicCheckSchema>
 export type WritingPredictablePattern = z.infer<typeof writingPredictablePatternSchema>
 export type EnglishStyleCheck = z.infer<typeof englishStyleCheckSchema>
