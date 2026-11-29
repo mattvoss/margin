@@ -111,11 +111,46 @@ describe('writing evaluation', () => {
     expect(parseWritingModelReview(JSON.stringify(review)).clarification_needed).toBeUndefined()
   })
 
-  it('rejects unknown finding criterion aliases', () => {
-    expect(() => parseWritingModelReview(JSON.stringify({
+  it('omits findings with unknown criteria and reports bounded diagnostics', () => {
+    const diagnostics: Array<{ type: string; [key: string]: unknown }> = []
+    const review = parseWritingModelReview(JSON.stringify({
       ...validReview,
-      findings: [{ severity: 'warning', criterion: 'literary_quality', message: 'Review the prose.' }],
-    }))).toThrow()
+      findings: [
+        { severity: 'warning', criterion: 'continuity', message: 'The timeline conflicts.' },
+        { severity: 'warning', criterion: 'literary_quality', message: 'Review the prose.' },
+      ],
+    }), (diagnostic) => diagnostics.push(diagnostic))
+
+    expect(review.findings).toEqual([
+      expect.objectContaining({ criterion: 'continuity', message: 'The timeline conflicts.' }),
+    ])
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        type: 'unknown_finding_criterion',
+        index: 1,
+        criterionType: 'string',
+        criterionValue: 'literary_quality',
+        normalizedCriterion: 'literary_quality',
+      }),
+    ])
+  })
+
+  it('reports schema validation codes and paths without logging response text', () => {
+    const diagnostics: Array<{ type: string; [key: string]: unknown }> = []
+    const invalidReview = {
+      ...validReview,
+      criteria: validReview.criteria.map((criterion, index) => index === 0 ? { ...criterion, id: 'unknown_dimension' } : criterion),
+    }
+
+    expect(() => parseWritingModelReview(JSON.stringify(invalidReview), (diagnostic) => diagnostics.push(diagnostic))).toThrow()
+    expect(diagnostics).toEqual([
+      expect.objectContaining({
+        type: 'schema_validation_failed',
+        issues: expect.arrayContaining([
+          expect.objectContaining({ code: 'invalid_value', path: ['criteria', 0, 'id'] }),
+        ]),
+      }),
+    ])
   })
 
   it('normalizes common finding message fields and supplies a fallback when absent', () => {
@@ -161,6 +196,7 @@ describe('writing evaluation', () => {
     expect(prompt).toContain('<user_request>')
     expect(prompt).toContain('<generated_draft>')
     expect(prompt).toContain('Do not include an aggregate score.')
+    expect(prompt).toContain('Every finding criterion must use one of those exact six IDs')
 
     const bounded = buildWritingEvaluationPrompt({
       instruction: 'request '.repeat(2_000),

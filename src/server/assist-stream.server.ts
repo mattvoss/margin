@@ -1177,7 +1177,12 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                     })
                     const evaluationSignal = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
                     const evaluation = await evaluator.generate({ prompt, abortSignal: evaluationSignal })
-                    modelReview = parseWritingModelReview(evaluation.text)
+                    modelReview = parseWritingModelReview(evaluation.text, (diagnostic) => {
+                      console.warn('[writing-evaluation] evaluator response diagnostic', JSON.stringify({
+                        revision: revisionIterations + 1,
+                        ...diagnostic,
+                      }))
+                    })
                     send({
                       status: 'subagent_completed',
                       subagent: activeEvaluationSubagent,
