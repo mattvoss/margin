@@ -92,6 +92,7 @@ import {
   parseWritingModelReview,
   attachPerplexity,
   extractTokenLogprobs,
+  extractTokenLogprobRecords,
 } from './writing-evaluation.server'
 import type {
   WritingEvaluationRecord,
@@ -974,6 +975,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           let allThinking = ''
           let finalOutput = ''
           let proseLogprobs: number[] | null = null
+          let proseLogprobRecords: import('./writing-evaluation.server').TokenLogprob[] | null = null
           let originalDraftForLog = ''
           let writingEvaluation: WritingEvaluationRecord = evaluateProse
             ? { status: 'skipped', reason: 'not_run' }
@@ -1084,6 +1086,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                 }
                 if (id === 'prose' && part.type === 'finish-step') {
                   proseLogprobs = extractTokenLogprobs(part.providerMetadata, client.providerName) ?? proseLogprobs
+                  proseLogprobRecords = extractTokenLogprobRecords(part.providerMetadata, client.providerName) ?? proseLogprobRecords
                 }
               }
               const filteredTail = thinkingFilter.flush()
@@ -1129,11 +1132,12 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                   paragraphBefore: anchor.paragraphBefore,
                   paragraphAfter: anchor.paragraphAfter,
                 })
-                let predictablePattern = attachPerplexity(evaluatePredictablePatterns(finalOutput), proseLogprobs)
+                let predictablePattern = attachPerplexity(evaluatePredictablePatterns(finalOutput), proseLogprobRecords ?? proseLogprobs)
                 let styleChecks = payload.english_style_checker_enabled
                   ? checkEnglishStyle({ draft: finalOutput })
                   : null
                 let modelReview: WritingModelReview | null = null
+                let previousPatternScore: number | null = null
                 const contextWindow = getActiveContextWindow(settings as never)
                 const evaluatorMaxTokens = contextWindow
                   ? Math.min(1800, Math.max(1000, Math.floor(contextWindow * 0.25)))
@@ -1205,7 +1209,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                   })
                   predictablePattern = attachPerplexity(
                     evaluatePredictablePatterns(finalOutput),
-                    revisionIterations === 0 ? proseLogprobs : null,
+                    revisionIterations === 0 ? (proseLogprobRecords ?? proseLogprobs) : null,
                   )
                   styleChecks = payload.english_style_checker_enabled
                     ? checkEnglishStyle({ draft: finalOutput })
@@ -1218,9 +1222,12 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                     ...(styleChecks?.checks ?? []).filter(check => check.status === 'warning'),
                   ]
                   if (!actionableFindings.length || revisionIterations >= 3 || signal.aborted) break
+                  const patternScore = predictablePattern.spans.length + (predictablePattern.flaggedDensity ?? 0) * 12
+                  const nonPatternFindings = actionableFindings.length - predictablePattern.spans.length
+                  if (previousPatternScore != null && predictablePattern.spans.length > 0 && nonPatternFindings === 0 && patternScore >= previousPatternScore) break
 
                    if (!agentConfig('write', 'rewriter').enabled) break
-                   const rewriter = createWriteEvaluationAgent({
+                  const rewriter = createWriteEvaluationAgent({
                     endpoint: {
                       model: client.model,
                       baseUrl: client.baseUrl,
@@ -1258,6 +1265,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                   })
                   activeRevisionSubagent = null
                   if (!revised || revised === finalOutput) break
+                  previousPatternScore = predictablePattern.spans.length + (predictablePattern.flaggedDensity ?? 0) * 12
                   finalOutput = revised
                   revisionIterations += 1
                 }

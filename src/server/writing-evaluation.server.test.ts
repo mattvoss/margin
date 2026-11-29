@@ -10,6 +10,7 @@ import {
   calculatePerplexity,
   attachPerplexity,
   extractTokenLogprobs,
+  extractTokenLogprobRecords,
 } from './writing-evaluation.server'
 
 const validReview = {
@@ -33,11 +34,126 @@ describe('writing evaluation', () => {
     expect(extractTokenLogprobs({ other: { logprobs: [] } })).toBeNull()
   })
 
+  it('extracts token text for sentence-level diagnostics', () => {
+    expect(extractTokenLogprobRecords({ openai: { logprobs: [{ token: 'A ', logprob: -0.5 }, { token: 'day.', logprob: -1 }] } })).toEqual([
+      { token: 'A ', logprob: -0.5 },
+      { token: 'day.', logprob: -1 },
+    ])
+    expect(extractTokenLogprobRecords({ openai: { logprobs: [{ logprob: -0.5 }] } })).toBeNull()
+    expect(extractTokenLogprobRecords({ 'llama-cpp': { logprobs: { content: [{ token: 'A ', logprob: -0.25 }] } } }, 'llama-cpp')).toEqual([
+      { token: 'A ', logprob: -0.25 },
+    ])
+    expect(extractTokenLogprobRecords({ openai: { logprobs: [{ token: 'bad', logprob: Number.NaN }, { token: 'ok', logprob: -1 }] } })).toEqual([
+      { token: 'ok', logprob: -1 },
+    ])
+    expect(extractTokenLogprobRecords({ openai: { logprobs: 'malformed' } })).toBeNull()
+  })
+
   it('attaches an available perplexity summary without changing the diagnostic', () => {
     const diagnostic = evaluatePredictablePatterns('The quiet room waited. The quiet room waited.')
     const result = attachPerplexity(diagnostic, [Math.log(0.5), Math.log(0.5)])
     expect(result.spans).toEqual(diagnostic.spans)
     expect(result.perplexity).toMatchObject({ status: 'available', mean: 2, tokenCount: 2 })
+  })
+
+  it('calculates bounded sentence-level flatness signals from token records', () => {
+    const records = Array.from({ length: 56 }, (_, index) => ({
+      token: index % 4 === 3 ? 'word. ' : 'word ',
+      logprob: Math.log(0.9),
+    }))
+    const result = attachPerplexity(evaluatePredictablePatterns(records.map((record) => record.token).join('')), records)
+    expect(result.sentenceScores).toHaveLength(14)
+    expect(result.sentenceScores?.every((score) => score.perplexity != null)).toBe(true)
+    expect(result.flaggedDensity).toBeGreaterThan(0)
+    expect(result.disclaimer).toContain('not AI-authorship detection')
+  })
+
+  it('uses configured thresholds and excludes short dialogue and technical text', () => {
+    const records = [
+      '"Hi there." ',
+      'The API returned a JSON response with status 200. ',
+      ...Array.from({ length: 12 }, () => 'The lantern burned steadily. '),
+    ].flatMap((sentence) => sentence.trimEnd().split(/(?=\s)/u).map((token) => ({ token, logprob: Math.log(0.95) })))
+    const result = attachPerplexity(evaluatePredictablePatterns(records.map((record) => record.token).join('')), records, {
+      minScoredTokens: 2,
+      windowSize: 3,
+      windowStdDev: 1,
+      lowPerplexityThreshold: 2,
+      densityPerplexityThreshold: 2,
+      targetDensity: 0.1,
+    })
+    expect(result.sentenceScores?.find((score) => score.sentence.startsWith('"Hi'))?.excluded?.reason).toContain('dialogue')
+    expect(result.sentenceScores?.find((score) => score.sentence.startsWith('The API'))?.excluded?.reason).toContain('technical')
+    expect(result.windows?.length).toBeGreaterThan(0)
+    expect(result.targetDensity).toBe(0.1)
+  })
+
+  it('does not produce automatic candidates for isolated low perplexity', () => {
+    const records = [
+      { token: 'A ', logprob: Math.log(0.01) }, { token: 'quiet ', logprob: Math.log(0.01) }, { token: 'room ', logprob: Math.log(0.01) }, { token: 'waited. ', logprob: Math.log(0.01) },
+      { token: 'Something ', logprob: Math.log(0.9) }, { token: 'unexpected ', logprob: Math.log(0.9) }, { token: 'happened ', logprob: Math.log(0.9) }, { token: 'today. ', logprob: Math.log(0.9) },
+    ]
+    const result = attachPerplexity(evaluatePredictablePatterns(records.map((record) => record.token).join('')), records, {
+      densityPerplexityThreshold: 2,
+      lowPerplexityThreshold: 2,
+      targetDensity: 0.25,
+    })
+    expect(result.spans).toEqual([])
+  })
+
+  it('reconstructs punctuation boundaries and detects an adjacent low-perplexity block', () => {
+    const records = Array.from({ length: 6 }, (_, index) => [
+      { token: 'The sentence has enough words ', logprob: Math.log(0.95) },
+      { token: index === 5 ? 'here! ' : 'here. ', logprob: Math.log(0.95) },
+    ]).flat()
+    const result = attachPerplexity(evaluatePredictablePatterns(records.map((record) => record.token).join('')), records, {
+      minScoredTokens: 2,
+      windowSize: 3,
+      windowStdDev: 1,
+      lowPerplexityThreshold: 2,
+      adjacentPerplexityThreshold: 2,
+      densityPerplexityThreshold: 2,
+      targetDensity: 0.2,
+    })
+    expect(result.sentenceScores).toHaveLength(6)
+    expect(result.sentenceScores?.every((score) => score.sentence.endsWith('.') || score.sentence.endsWith('!'))).toBe(true)
+    expect(result.sentenceScores?.filter((score) => score.signals.includes('low_perplexity')).length).toBe(6)
+  })
+
+  it('stops bounded rewrites when the diagnostic does not improve', async () => {
+    let rewrites = 0
+    const diagnostic = (draft: string) => ({
+      ...evaluatePredictablePatterns(draft),
+      spans: [{ sentence: 'flagged', signal: 'low_perplexity' as const, detail: 'flagged' }],
+      flaggedDensity: 0.5,
+    })
+    const result = await runBoundedPatternRewrite({
+      draft: 'Original.',
+      evaluate: diagnostic,
+      rewrite: async () => {
+        rewrites += 1
+        return `Revision ${rewrites}.`
+      },
+    })
+    expect(rewrites).toBe(1)
+    expect(result.iterations).toBe(1)
+    expect(result.revised).toBe('Revision 1.')
+  })
+
+  it('caps bounded rewrites at three iterations', async () => {
+    let rewrites = 0
+    const result = await runBoundedPatternRewrite({
+      draft: 'Original.',
+      maxIterations: 99,
+      evaluate: (draft) => ({
+        ...evaluatePredictablePatterns(draft),
+        spans: [{ sentence: draft, signal: 'common_phrase' as const, detail: 'flagged' }],
+        flaggedDensity: Math.max(0.1, 1 - rewrites * 0.1),
+      }),
+      rewrite: async () => `Revision ${++rewrites}.`,
+    })
+    expect(rewrites).toBe(3)
+    expect(result.iterations).toBe(3)
   })
   it('runs deterministic checks without a model', () => {
     const result = evaluateDraftDeterministically({

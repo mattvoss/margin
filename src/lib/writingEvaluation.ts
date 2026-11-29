@@ -48,8 +48,26 @@ export const writingDeterministicCheckSchema = z.object({
 
 export const writingPredictablePatternSpanSchema = z.object({
   sentence: z.string().trim().min(1).max(500),
-  signal: z.enum(['repetition', 'uniform_rhythm', 'common_phrase']),
+  signal: z.enum(['repetition', 'uniform_rhythm', 'common_phrase', 'low_perplexity', 'low_variance_window', 'adjacent_low_block', 'low_density']),
   detail: z.string().trim().min(1).max(300),
+})
+
+export const writingSentenceScoreSchema = z.object({
+  index: z.number().int().nonnegative().max(2000),
+  sentence: z.string().trim().min(1).max(500),
+  tokenCount: z.number().int().nonnegative().max(100_000),
+  perplexity: z.number().positive().finite().nullable(),
+  signals: z.array(z.enum(['low_perplexity', 'low_variance_window', 'adjacent_low_block', 'low_density', 'repetition', 'uniform_rhythm'])).max(6),
+  confidence: z.enum(['low', 'medium', 'high']),
+  excluded: z.object({ reason: z.string().trim().min(1).max(160) }).optional(),
+})
+
+export const writingPredictablePatternWindowSchema = z.object({
+  startSentence: z.number().int().nonnegative().max(2000),
+  endSentence: z.number().int().nonnegative().max(2000),
+  standardDeviation: z.number().nonnegative().finite().max(1_000_000),
+  lowDensity: z.number().min(0).max(1),
+  signals: z.array(z.string().trim().min(1).max(80)).max(6),
 })
 
 export const writingPredictablePatternSchema = z.object({
@@ -60,6 +78,10 @@ export const writingPredictablePatternSchema = z.object({
   predictableSentenceCount: z.number().int().nonnegative().max(2000),
   density: z.number().min(0).max(1),
   spans: z.array(writingPredictablePatternSpanSchema).max(12),
+  sentenceScores: z.array(writingSentenceScoreSchema).max(2000).optional(),
+  windows: z.array(writingPredictablePatternWindowSchema).max(100).optional(),
+  targetDensity: z.number().min(0).max(1).optional(),
+  flaggedDensity: z.number().min(0).max(1).optional(),
   perplexity: z.object({
     status: z.enum(['available', 'unavailable']),
     mean: z.number().positive().finite().optional(),
@@ -106,6 +128,7 @@ export type WritingModelReview = z.infer<typeof writingModelReviewSchema>
 export type WritingEvaluationClarification = z.infer<typeof writingEvaluationClarificationSchema>
 export type WritingDeterministicCheck = z.infer<typeof writingDeterministicCheckSchema>
 export type WritingPredictablePattern = z.infer<typeof writingPredictablePatternSchema>
+export type WritingSentenceScore = z.infer<typeof writingSentenceScoreSchema>
 export type EnglishStyleCheck = z.infer<typeof englishStyleCheckSchema>
 export type EnglishStyleCheckResult = z.infer<typeof englishStyleCheckResultSchema>
 export type WritingEvaluationResult = z.infer<typeof writingEvaluationResultSchema>
