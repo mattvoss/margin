@@ -53,6 +53,11 @@ export function WritingEvaluationReport(props: {
             <p>
               {predictablePattern.predictableSentenceCount}/{predictablePattern.sentenceCount} sentences flagged ({Math.round(predictablePattern.density * 100)}%).
             </p>
+            {predictablePattern.flaggedDensity != null && (
+              <p className="text-[var(--text-muted)]">
+                Sentence-level low-perplexity density: {Math.round(predictablePattern.flaggedDensity * 100)}% (target {Math.round((predictablePattern.targetDensity ?? 0.25) * 100)}%).
+              </p>
+            )}
             {predictablePattern.perplexity && (
               <p className="text-[var(--text-muted)]">
                 Perplexity: {predictablePattern.perplexity.status === 'available' && predictablePattern.perplexity.mean != null
@@ -68,6 +73,20 @@ export function WritingEvaluationReport(props: {
                   </li>
                 ))}
               </ul>
+            )}
+            {predictablePattern.sentenceScores?.some((score) => score.signals.length > 0 && !score.excluded) && (
+              <ul className="mt-1 flex flex-col gap-1 text-[var(--text-muted)]">
+                {predictablePattern.sentenceScores.filter((score) => score.signals.length > 0 && !score.excluded).slice(0, 8).map((score) => (
+                  <li key={`sentence-score-${score.index}`}>
+                    <span className="font-medium">Sentence {score.index + 1}</span>
+                    {score.perplexity != null ? ` · PPL ${score.perplexity.toFixed(1)}` : ''}
+                    {` · ${score.confidence} confidence · ${score.signals.join(', ').replace(/_/g, ' ')}`}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {predictablePattern.sentenceScores?.some((score) => score.excluded) && (
+              <p className="text-[var(--text-muted)]">Some short or under-scored sentences were excluded to reduce false positives.</p>
             )}
           </section>
         )}

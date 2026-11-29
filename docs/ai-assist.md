@@ -22,7 +22,7 @@ If you have a subscription to an agentic coding tool, you can run it directly fr
 
 ### Writing evaluation and predictable-pattern diagnostics
 
-When **Evaluate prose after writing** is enabled, Write mode runs deterministic checks, a model review, and predictable-pattern checks on the generated passage. Supported findings trigger an automatic revise-and-recheck loop, capped at three rewrite passes. The final revised passage is shown in Assist for you to insert into the manuscript; the original draft is retained in the log. This is not a gate: a draft is still returned if evaluation fails or findings remain after the limit.
+When **Evaluate prose after writing** is enabled, Write mode runs deterministic checks, a model review, and predictable-pattern checks on the generated passage. When compatible token log probabilities are returned, the predictable-pattern diagnostic also scores sentences and looks for sustained low-perplexity or low-variance stretches; isolated short sentences are not automatically rewritten. Supported findings trigger an automatic revise-and-recheck loop, capped at three rewrite passes. The final revised passage is shown in Assist for you to insert into the manuscript; the original draft is retained in the log. This is not a gate: a draft is still returned if evaluation fails or findings remain after the limit.
 
 The predictable-pattern diagnostic is not AI-authorship detection, plagiarism detection, or a literary-quality score. It is only an editorial signal about patterns that may be worth inspecting. True perplexity requires token log-probabilities from a compatible endpoint; when those are unavailable, Margin reports that no perplexity score was calculated rather than inferring one.
 
