@@ -118,6 +118,25 @@ describe('writing evaluation', () => {
     }))).toThrow()
   })
 
+  it('normalizes common finding message fields and supplies a fallback when absent', () => {
+    const review = {
+      ...validReview,
+      findings: [
+        { severity: 'warning', criterion: 'continuity', detail: 'The transition contradicts the supplied timeline.' },
+        { severity: 'warning', criterion: 'character_behavior', description: 'The reaction is unsupported by the character notes.' },
+        { severity: 'note', criterion: 'clarity', rationale: 'The action is difficult to follow.' },
+        { severity: 'warning', criterion: 'pov_tense_voice' },
+      ],
+    }
+
+    expect(parseWritingModelReview(JSON.stringify(review)).findings).toEqual([
+      expect.objectContaining({ criterion: 'continuity', message: 'The transition contradicts the supplied timeline.' }),
+      expect.objectContaining({ criterion: 'character_consistency', message: 'The reaction is unsupported by the character notes.' }),
+      expect.objectContaining({ criterion: 'prose_clarity', message: 'The action is difficult to follow.' }),
+      expect.objectContaining({ criterion: 'pov_tense_voice', message: 'The evaluator reported a pov_tense_voice finding.' }),
+    ])
+  })
+
   it('normalizes common confidence labels from evaluator models', () => {
     const review = {
       ...validReview,

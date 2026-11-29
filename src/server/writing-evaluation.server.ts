@@ -397,12 +397,16 @@ function normalizeWritingModelReview(value: unknown): unknown {
         if (!finding || typeof finding !== 'object' || Array.isArray(finding)) return finding
         const item = finding as Record<string, unknown>
         const severity = String(item.severity ?? '').toLowerCase()
+        const criterion = normalizeCriterion(item.criterion)
+        const message = [item.message, item.detail, item.description, item.rationale, item.issue]
+          .find((candidate): candidate is string => typeof candidate === 'string' && candidate.trim().length > 0)
         return {
           ...item,
           severity: severity === 'warning' || severity === 'warn' || severity === 'issue' || severity === 'error'
             ? 'warning'
             : 'note',
-          criterion: normalizeCriterion(item.criterion),
+          criterion,
+          message: message?.trim() || `The evaluator reported a ${String(criterion)} finding.`,
         }
       })
     : []
