@@ -60,6 +60,8 @@ interface EditorState {
   acceptAiEdit: () => Promise<void>
   activeModel: string | null
   setActiveModel: (model: string | null) => void
+  mode: 'chat' | 'edit' | 'write'
+  setMode: (mode: 'chat' | 'edit' | 'write') => void
   autoSaveTimer: ReturnType<typeof setTimeout> | null
   cancelAutoSave: () => void
   flushSave: () => void
@@ -228,7 +230,15 @@ export const useEditorStore = create<EditorState>()(
     if (timer) {
       clearTimeout(timer)
     }
-    set({ currentFilePath, autoSaveTimer: null })
+    set((state) => {
+      if (!currentFilePath) return { currentFilePath, autoSaveTimer: null }
+      const key = workspaceKey(useSettingsStore.getState().selectedWorkspaceDir())
+      return {
+        currentFilePath,
+        autoSaveTimer: null,
+        lastEditedPaths: { ...state.lastEditedPaths, [key]: currentFilePath },
+      }
+    })
   },
   updateFileContent: (path, content) =>
     set((state) => ({
@@ -265,6 +275,8 @@ export const useEditorStore = create<EditorState>()(
   },
   activeModel: null,
   setActiveModel: (activeModel) => set({ activeModel }),
+  mode: 'edit',
+  setMode: (mode) => set({ mode }),
   autoSaveTimer: null,
   cancelAutoSave: () => {
     const timer = useEditorStore.getState().autoSaveTimer
@@ -401,7 +413,7 @@ export const useEditorStore = create<EditorState>()(
       // contents and editor state stay session-only. `lastEditedPaths` is a
       // small per-workspace path map used to reopen the last edited file.
       partialize: (s) =>
-        ({ workspaceDir: s.workspaceDir, lastEditedPaths: s.lastEditedPaths }) as EditorState,
+        ({ workspaceDir: s.workspaceDir, lastEditedPaths: s.lastEditedPaths, mode: s.mode }) as EditorState,
     },
   ),
 )

@@ -376,6 +376,7 @@ export function SimpleAssist() {
     content, setContent, editor,
     anchorPosition,
     pendingEditSelection, setPendingEditSelection,
+    mode, setMode,
   } = useEditorStore()
 
   const openedFiles = useEditorStore((s) => s.openedFiles)
@@ -455,7 +456,6 @@ export function SimpleAssist() {
   const [imageLogs, setImageLogs] = useState<ImageLogEntry[] | null>(null)
   const [imageLoadCount, setImageLoadCount] = useState(10)
   const [selectedImage, setSelectedImage] = useState<ImageLogEntry | null>(null)
-  const [mode, setMode] = useState<'chat' | 'edit' | 'write'>('edit')
   const [activeHarness, setActiveHarness] = useState('none')
   const [harnessList, setHarnessList] = useState<Array<{ id: string; name: string; installed: boolean; version: string | null }>>([])
   const [noticeText, setNoticeText] = useState('')
@@ -465,13 +465,22 @@ export function SimpleAssist() {
   const harnessLabel = (id: string) => harnessList.find(h => h.id === id)?.name ?? id
   const hasSelection = !!pendingEditSelection
   const { settings, fetchSettings, setShowSettings, setSettingsTab, updateSettings } = useSettingsStore()
-  const [previousDefaultMode, setPreviousDefaultMode] = useState(settings?.default_mode)
-  if (previousDefaultMode !== settings?.default_mode) {
-    setPreviousDefaultMode(settings?.default_mode)
-    if (settings?.default_mode) {
-      setMode(settings.default_mode as 'chat' | 'edit' | 'write')
+  const modeWasPersisted = useRef(false)
+  useEffect(() => {
+    if (!settings?.default_mode || modeWasPersisted.current) return
+    try {
+      const stored = JSON.parse(localStorage.getItem('margin:editor-workspace') ?? '{}') as { state?: { mode?: string } }
+      if (stored.state?.mode) {
+        modeWasPersisted.current = true
+        return
+      }
+    } catch {
+      // Ignore malformed local state and use the configured default.
     }
-  }
+    if (settings.default_mode === 'chat' || settings.default_mode === 'edit' || settings.default_mode === 'write') {
+      setMode(settings.default_mode)
+    }
+  }, [settings?.default_mode, setMode])
   // Active endpoint display name (same `id.replace('_', ' ')` convention as
   // EndpointsTab). Empty when unset — there is no .env concept anymore.
   const activeEndpointName = settings?.active_endpoint
@@ -1905,7 +1914,10 @@ export function SimpleAssist() {
               <DropdownMenuContent align="start" side="top" className="w-64">
                 <DropdownMenuRadioGroup
                   value={mode}
-                   onValueChange={(value) => setMode(value as 'chat' | 'edit' | 'write')}
+                    onValueChange={(value) => {
+                      modeWasPersisted.current = true
+                      setMode(value as 'chat' | 'edit' | 'write')
+                    }}
                 >
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>Mode</DropdownMenuLabel>

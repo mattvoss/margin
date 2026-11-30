@@ -200,6 +200,30 @@ describe('openFile', () => {
       useEditorStore.getState().openedFiles.find((f) => f.path === 'c.md')?.content,
     ).toBe('remote body')
   })
+
+  it('remembers the selected file even when it has not been edited', async () => {
+    apiFetchMock.mockResolvedValue(okResponse())
+    useEditorStore.setState({
+      openedFiles: [
+        { name: 'a.md', path: 'a.md', content: 'A', originalContent: 'A' },
+      ],
+    })
+
+    await useEditorStore.getState().openFile('a.md')
+
+    expect(useEditorStore.getState().lastEditedPaths).toEqual({ sample: 'a.md' })
+  })
+})
+
+describe('selected assist mode', () => {
+  it('persists the last selected mode in the editor store', () => {
+    useEditorStore.getState().setMode('write')
+
+    expect(useEditorStore.getState().mode).toBe('write')
+    expect(JSON.parse(localStorage.getItem('margin:editor-workspace') ?? '{}')).toMatchObject({
+      state: { mode: 'write' },
+    })
+  })
 })
 
 describe('autosave while streaming', () => {
