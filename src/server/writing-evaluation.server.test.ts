@@ -322,6 +322,23 @@ describe('writing evaluation', () => {
     ])
   })
 
+  it('accepts null suggestions from evaluator models as omitted suggestions', () => {
+    const review = {
+      ...validReview,
+      findings: [
+        { severity: 'warning', criterion: 'prose_clarity', message: 'Clarify the subject.', suggestion: null },
+      ],
+    }
+
+    expect(parseWritingModelReview(JSON.stringify(review)).findings).toEqual([
+      expect.objectContaining({
+        criterion: 'prose_clarity',
+        message: 'Clarify the subject.',
+      }),
+    ])
+    expect(parseWritingModelReview(JSON.stringify(review)).findings[0]).not.toHaveProperty('suggestion')
+  })
+
   it('normalizes common confidence labels from evaluator models', () => {
     const review = {
       ...validReview,

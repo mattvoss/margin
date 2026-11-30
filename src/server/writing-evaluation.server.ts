@@ -617,13 +617,15 @@ function normalizeWritingModelReview(
         }
         const message = [item.message, item.detail, item.description, item.rationale, item.issue]
           .find((candidate): candidate is string => typeof candidate === 'string' && candidate.trim().length > 0)
+        const { suggestion, ...findingWithoutSuggestion } = item
         return {
-          ...item,
+          ...findingWithoutSuggestion,
           severity: severity === 'warning' || severity === 'warn' || severity === 'issue' || severity === 'error'
             ? 'warning'
             : 'note',
           criterion,
           message: message?.trim() || `The evaluator reported a ${String(criterion)} finding.`,
+          ...(typeof suggestion === 'string' ? { suggestion } : {}),
         }
       })
     : []
