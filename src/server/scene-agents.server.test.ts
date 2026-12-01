@@ -27,6 +27,7 @@ describe('scene agents', () => {
       'ask_user',
       'proceed_after_clarification',
       'read_workspace_file',
+      'search_workspace',
     ])
     expect(Object.keys(drafter.tools ?? {}).sort()).toEqual([
       'ask_user',
@@ -48,6 +49,31 @@ describe('scene agents', () => {
       path: 'notes/outline.md',
       content: 'outline contents',
     })
+    expect(readFile).toHaveBeenCalledWith('notes/outline.md')
+  })
+
+  it('searches only approved workspace Markdown files', async () => {
+    const readFile = vi.fn(async (path: string) => path === 'notes/outline.md' ? 'The sealed letter matters.' : null)
+    const planner = createScenePlannerAgent({
+      endpoint,
+      instructions: 'Find relevant local context.',
+      availableFiles: [
+        { name: 'outline.md', path: 'notes/outline.md' },
+        { name: 'prompt.md', path: 'prompts/hidden.md' },
+      ],
+      readFile,
+    })
+
+    const searchTool = planner.tools.search_workspace as unknown as {
+      execute: (input: { query: string }, options: { abortSignal?: AbortSignal }) => Promise<unknown>
+    }
+    await expect(searchTool.execute(
+      { query: 'letter' },
+      { abortSignal: new AbortController().signal },
+    )).resolves.toMatchObject({
+      matches: [{ path: 'notes/outline.md', line: 1, text: 'The sealed letter matters.' }],
+    })
+    expect(readFile).toHaveBeenCalledTimes(1)
     expect(readFile).toHaveBeenCalledWith('notes/outline.md')
   })
 
