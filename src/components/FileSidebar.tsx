@@ -1032,6 +1032,8 @@ function FileRow({
   onSelect,
   onRename,
   onDelete,
+  onAddToMemories,
+  addingToMemories,
   guides = [],
   isLast = true,
 }: {
@@ -1040,6 +1042,8 @@ function FileRow({
   onSelect: (path: string) => void
   onRename: () => void
   onDelete: () => void
+  onAddToMemories: () => void
+  addingToMemories: boolean
   guides?: boolean[]
   isLast?: boolean
 }) {
