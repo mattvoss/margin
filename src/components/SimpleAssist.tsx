@@ -1217,6 +1217,8 @@ export function SimpleAssist() {
           } else if (status === 'memory_saved') {
             const count = Number(data.count) || 0
             if (count > 0) setNoticeText(`Memory saved ${count} new ${count === 1 ? 'item' : 'items'}.`)
+          } else if (status === 'memory_status' && data.state === 'unavailable') {
+            setNoticeText('Memory unavailable; chat continued without saving new memories.')
           } else if (status === 'thinking_chunk') {
             if (typeof data.stage !== 'string' || harness !== 'none') {
               setStreamingThinkingText(prev => prev + (data.chunk as string))

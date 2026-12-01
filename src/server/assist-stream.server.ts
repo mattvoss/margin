@@ -81,7 +81,15 @@ import { splitThinkingTags, ThinkingTagFilter } from './thinking-filter.server'
 import { tool, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { recallMemoryContext } from './memory.server'
-import { memoryConfig } from './memory.server'
+import {
+  closeMemoryStore,
+  createMemoryEmbedder,
+  memoryConfig,
+  openMemoryStore,
+} from './memory.server'
+import { extractAndSaveMemories } from './memory-extraction.server'
+import { DATA_ROOT } from './env.server'
+import { join } from 'node:path'
 import { scheduleCurrentStateReview } from './current-state-review.server'
 import { WRITING_PIPELINE_STAGES, runWritingPipeline } from './writing-pipeline.server'
 import { agentSettingsFor, resolveAgentModel, type AgentMode } from '../lib/agents'
@@ -1756,9 +1764,10 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             logs: chatLogs as never,
              expandedTagged: tagged,
            })
-           let memoryContext = ''
-            try {
-              memoryContext = await recallMemoryContext(ws, requestMessage, memoryConfig(process.env, settings))
+            let memoryContext = ''
+            const chatMemoryConfig = memoryConfig(process.env, settings)
+             try {
+               memoryContext = await recallMemoryContext(ws, requestMessage, chatMemoryConfig)
               send({ status: 'memory_recall', state: memoryContext ? 'used' : 'none' })
             } catch (error) {
               console.warn(`Memory recall unavailable: ${errMsg(error)}`)
@@ -2014,14 +2023,14 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             mode: 'chat',
             anchor: chat.anchor,
           })
-          const finalChat = post.text
+           const finalChat = post.text
           send({
             status: 'subagent_completed',
             subagent: 'chat',
             result: finalChat,
             thinking: chat.thinking ?? '',
           })
-          await saveSimpleAiLog({
+           await saveSimpleAiLog({
             mode: 'chat',
             session_id: payload.session_id,
             system_prompt: chat.system,
@@ -2054,11 +2063,34 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             slot_id: chat.slotId,
                logprobs_requested: payload.show_logprobs === true && canRequestStreamingLogprobs(true),
             logprobs_received: chat.logprobsReceived,
-            logprob_token_count: chat.logprobTokenCount,
-          }, ws)
-          // Manuscript memory is updated from categorized file saves. Chat
-          // responses are intentionally not treated as durable story canon.
-          finalized = true
+             logprob_token_count: chat.logprobTokenCount,
+           }, ws)
+           if (chatMemoryConfig.enabled && chatMemoryConfig.extractionEnabled) {
+             let memoryStore: Awaited<ReturnType<typeof openMemoryStore>> | null = null
+             try {
+               memoryStore = await openMemoryStore(chatMemoryConfig.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
+               const saved = await extractAndSaveMemories({
+                 store: memoryStore,
+                 workspaceKey: ws,
+                 sessionId: payload.session_id,
+                 userMessage: requestMessage,
+                 assistantMessage: finalChat,
+                 embed: createMemoryEmbedder(chatMemoryConfig),
+                 generate: (systemPrompt, userPrompt) =>
+                   loadLlmConfig(settings as never, payload.endpoint_id).generateBlocking(systemPrompt, userPrompt, {
+                     maxTokens: 500,
+                     temperature: 0,
+                   }),
+               })
+               if (saved > 0) send({ status: 'memory_saved', count: saved })
+             } catch (error) {
+               console.warn(`Memory extraction unavailable: ${errMsg(error)}`)
+               send({ status: 'memory_status', state: 'unavailable' })
+             } finally {
+               if (memoryStore) await closeMemoryStore(memoryStore)
+             }
+           }
+           finalized = true
           send({ status: 'chat', output: finalChat, model_used: chat.model })
         }
 

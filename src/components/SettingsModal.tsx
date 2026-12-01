@@ -39,7 +39,8 @@ const TABS: { id: SettingsTabId; label: string; icon: React.ComponentType<{ size
 // Forgiving multi-term match: every query token must appear in the haystack.
 
 export function SettingsModal({ onClose }: SettingsModalProps) {
-  const { settings, updateSettings, settingsTab, setSettingsTab } = useSettingsStore()
+  const { settings, updateSettings, settingsTab, setSettingsTab, selectedWorkspaceDir } = useSettingsStore()
+  const workspaceKey = selectedWorkspaceDir() ?? 'sample'
   // Deep-link target from the store (e.g. the panel's "Manage endpoints…"):
   // consumed once as the initial tab, then cleared.
   const [activeTab, setActiveTab] = useState<SettingsTabId>(settingsTab ?? 'general')
@@ -119,7 +120,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                 {activeTab === 'appearance' && <AppearanceSettings settings={settings} updateSettings={updateSettings} query={query} />}
                 {activeTab === 'images' && <ImagesSettings settings={settings} updateSettings={updateSettings} query={query} />}
                 {activeTab === 'context' && <ContextSettings settings={settings} updateSettings={updateSettings} availableFiles={availableFiles} query={query} />}
-                {activeTab === 'memory' && <MemorySettings query={query} />}
+                {activeTab === 'memory' && <MemorySettings key={workspaceKey} query={query} />}
                 {activeTab === 'post-processing' && <PostProcessingSettings settings={settings} updateSettings={updateSettings} query={query} />}
                 {activeTab === 'endpoints' && <EndpointsSettings settings={settings} updateSettings={updateSettings} query={query} />}
                 {activeTab === 'harnesses' && <HarnessesSettings settings={settings} updateSettings={updateSettings} query={query} />}

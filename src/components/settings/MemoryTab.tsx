@@ -63,7 +63,9 @@ export function MemorySettings({ query }: { query: string }) {
     setLoading(true)
     setError(null)
     try {
-      const suffix = showArchived ? '?archived=true' : ''
+      const params = new URLSearchParams()
+      if (showArchived) params.set('archived', 'true')
+      const suffix = params.toString() ? `?${params.toString()}` : ''
       const [statusResponse, memoryResponse] = await Promise.all([
         apiFetch(`${API_BASE}/api/memory/status`),
         apiFetch(`${API_BASE}/api/memory${suffix}`),
