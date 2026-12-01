@@ -104,6 +104,16 @@ interface PlannerMessage {
   incomplete?: boolean
 }
 
+interface PlannerSubagentState {
+  id: string
+  label: string
+  status: 'running' | 'completed' | 'failed'
+  task?: string
+  output: string
+  thinking: string
+  model?: string
+}
+
 const INCOMPLETE_NOTICE =
   'The model returned reasoning but no final plan. Expand **Thought process** below to read what it produced, then try again.'
 
@@ -344,6 +354,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
   const [streamingThinking, setStreamingThinking] = useState('')
   const [streamingModel, setStreamingModel] = useState<string | null>(null)
   const [toolRows, setToolRows] = useState<Array<{ tool: string; detail: string }>>([])
+  const [subagentRows, setSubagentRows] = useState<PlannerSubagentState[]>([])
   const [error, setError] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [lastPromptTokens, setLastPromptTokens] = useState(0)
@@ -549,6 +560,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     setStreamingThinking('')
     setStreamingModel(null)
     setToolRows([])
+    setSubagentRows([])
   }
 
   const openEndpointSettings = () => {
@@ -677,18 +689,52 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
         body,
         (status, data) => {
           if (runIdRef.current !== runId) return
-          if (status === 'chunk') {
+           if (status === 'chunk') {
             const chunk = typeof data.chunk === 'string' ? data.chunk : ''
             if (chunk) {
               full += chunk
-              setStreamingText(full)
-            }
+               setStreamingText(full)
+               const stage = typeof data.stage === 'string' ? data.stage : ''
+               if (stage && stage !== 'planner' && stage !== 'response') {
+                 setSubagentRows((rows) => rows.map((row) => row.id === stage ? { ...row, output: row.output + chunk } : row))
+               }
+             }
           } else if (status === 'thinking_chunk') {
             const chunk = typeof data.chunk === 'string' ? data.chunk : ''
             if (chunk) {
               thinking += chunk
-              setStreamingThinking(thinking)
-            }
+               setStreamingThinking(thinking)
+               const stage = typeof data.stage === 'string' ? data.stage : ''
+               if (stage && stage !== 'planner' && stage !== 'response') {
+                 setSubagentRows((rows) => rows.map((row) => row.id === stage ? { ...row, thinking: row.thinking + chunk } : row))
+               }
+             }
+          } else if (status === 'subagent_started' || status === 'scene_context_started') {
+            const id = String(data.subagent ?? data.stage ?? 'agent')
+            setSubagentRows((rows) => {
+              const existing = rows.find((row) => row.id === id)
+              const next = {
+                id,
+                label: String(data.name ?? id),
+                status: 'running' as const,
+                task: typeof data.task === 'string' ? data.task : typeof data.purpose === 'string' ? data.purpose : existing?.task,
+                output: existing?.output ?? '',
+                thinking: existing?.thinking ?? '',
+                model: typeof data.model_used === 'string' ? data.model_used : existing?.model,
+              }
+              return existing ? rows.map((row) => row.id === id ? next : row) : [...rows, next]
+            })
+          } else if (status === 'subagent_completed' || status === 'scene_context_completed') {
+            const id = String(data.subagent ?? data.stage ?? 'agent')
+            setSubagentRows((rows) => rows.map((row) => row.id === id ? {
+              ...row,
+              status: 'completed',
+              output: typeof data.result === 'string' ? data.result : typeof data.output === 'string' ? data.output : row.output,
+              thinking: typeof data.thinking === 'string' ? data.thinking : row.thinking,
+            } : row))
+          } else if (status === 'subagent_failed') {
+            const id = String(data.subagent ?? 'agent')
+            setSubagentRows((rows) => rows.map((row) => row.id === id ? { ...row, status: 'failed', task: String(data.message ?? row.task ?? '') } : row))
           } else if (status === 'tool') {
             dispatchAssistRun({ type: 'tool', stage: isDrafting ? 'drafter' : 'planner', name: String(data.tool || 'tool'), detail: typeof data.detail === 'string' ? data.detail : undefined })
             setToolRows((prev) => [
@@ -758,6 +804,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
         setStreamingThinking('')
         setStreamingModel(null)
         setToolRows([])
+        setSubagentRows([])
       }
       if (abortRef.current === abort) abortRef.current = null
     }
@@ -1086,6 +1133,23 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
                             ))}
                           </Trace>
                         )}
+                        {subagentRows.map((row) => (
+                          <div key={row.id} className="rounded-md border border-[var(--border-subtle)] px-2.5 py-2 text-[10px] text-[var(--text-muted)]">
+                            <div className="flex items-center gap-2 font-medium text-[var(--text-heading)]">
+                              {row.status === 'running' && <Loader2 className="size-3 animate-spin" />}
+                              <span>{row.label}</span>
+                              <span className="ml-auto text-[9px] uppercase tracking-wide">{row.status}</span>
+                            </div>
+                            {row.task && <div className="mt-1">{row.task}</div>}
+                            {row.thinking && (
+                              <details open className="mt-1">
+                                <summary className="cursor-pointer">Thinking…</summary>
+                                <pre className="mt-1 max-h-[180px] overflow-y-auto whitespace-pre-wrap border-l border-[var(--border-subtle)] pl-2 font-mono">{row.thinking}</pre>
+                              </details>
+                            )}
+                            {row.output && <AssistMarkdown className="mt-1 assist-markdown">{row.output}</AssistMarkdown>}
+                          </div>
+                        ))}
                         {streamingThinking && (
                           <details open className="text-[10px] text-[var(--text-muted)]">
                             <summary className="cursor-pointer select-none py-0.5">Thinking…</summary>

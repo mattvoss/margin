@@ -643,9 +643,9 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           for await (const part of result.fullStream) {
             if (part.type === 'text-delta') {
               output += part.text
-              send({ status: 'chunk', chunk: part.text })
+              send({ status: 'chunk', stage: stage.id, chunk: part.text })
             } else if (part.type === 'reasoning-delta') {
-              send({ status: 'thinking_chunk', chunk: part.text })
+              send({ status: 'thinking_chunk', stage: stage.id, chunk: part.text })
             }
           }
           send({ status: 'planner', agent_role: stage.id === 'prose' ? 'drafter' : 'planner', output, model_used: client.lastModelUsed })
