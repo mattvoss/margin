@@ -1015,6 +1015,13 @@ export function SimpleAssist() {
       !query || `${agent.id} ${agent.label} ${agent.description}`.toLowerCase().includes(query),
     )
   }, [fileQuery])
+  const mentionOptionCount = filteredSubagents.length + filteredFiles.length
+
+  useEffect(() => {
+    if (!showFileDropdown || mentionOptionCount === 0) return
+    const option = document.querySelector<HTMLElement>(`[data-assist-mention-index="${highlightedIndex}"]`)
+    option?.scrollIntoView({ block: 'nearest' })
+  }, [highlightedIndex, mentionOptionCount, showFileDropdown])
 
   const setComposerText = (text: string) => {
     setInstructionText(text)
@@ -1042,7 +1049,7 @@ export function SimpleAssist() {
     }
 
     setFileQuery(parsed.query)
-    setHighlightedIndex(0)
+    setHighlightedIndex((index) => Math.min(index, Math.max(mentionOptionCount - 1, 0)))
     setShowFileDropdown(true)
   }, [pendingEditSelection, setPendingEditSelection])
 
@@ -1752,7 +1759,7 @@ export function SimpleAssist() {
       setPendingEditSelection(null)
       return
     }
-    const mentionCount = filteredSubagents.length + filteredFiles.length
+    const mentionCount = mentionOptionCount
     if (showFileDropdown && mentionCount > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
@@ -1905,11 +1912,11 @@ export function SimpleAssist() {
           {showFileDropdown && (
             <div
               ref={dropdownRef}
-              className="absolute inset-x-0 bottom-[calc(100%+0.5rem)] z-50 max-h-[220px] overflow-y-auto rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-lg"
+              className="absolute inset-x-0 bottom-[calc(100%+0.5rem)] z-50 max-h-[min(360px,60vh)] overflow-y-auto overscroll-contain rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-lg"
             >
               {filteredFiles.length > 0 || filteredSubagents.length > 0 ? (
                 [...filteredSubagents.map((agent) => ({ type: 'subagent' as const, agent })), ...filteredFiles.map((file) => ({ type: 'file' as const, file }))].map((item, index) => item.type === 'subagent' ? (
-                  <button key={`subagent-${item.agent.id}`} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => handleSelectSubagent(item.agent)} onMouseEnter={() => setHighlightedIndex(index)} className={`flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left ${index === highlightedIndex ? 'bg-[var(--bg-hover)]' : ''}`}>
+                  <button data-assist-mention-index={index} key={`subagent-${item.agent.id}`} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => handleSelectSubagent(item.agent)} onMouseEnter={() => setHighlightedIndex(index)} className={`flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left ${index === highlightedIndex ? 'bg-[var(--bg-hover)]' : ''}`}>
                     <span className="truncate text-[11px] font-medium text-[var(--text)]">@{item.agent.id}</span>
                     <span className="truncate text-[10px] text-[var(--text-muted)]">{item.agent.label}</span>
                   </button>
@@ -1917,6 +1924,7 @@ export function SimpleAssist() {
                   (() => { const file = item.file; return (
                   <button
                     key={file.path}
+                    data-assist-mention-index={index}
                     type="button"
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => handleSelectFile(file)}

@@ -386,6 +386,12 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     [mentionFiles, mentionQuery],
   )
 
+  useEffect(() => {
+    if (!mentionOpen || mentionOptions.length === 0) return
+    const option = document.querySelector<HTMLElement>(`[data-scene-mention-index="${highlightedMention}"]`)
+    option?.scrollIntoView({ block: 'nearest' })
+  }, [highlightedMention, mentionOpen, mentionOptions.length])
+
   const resolvedChoice = useMemo(
     () =>
       availableChoice(choice, settings, harnessList)
@@ -917,7 +923,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
       return
     }
     setMentionQuery(parsed.query)
-    setHighlightedMention(0)
+    setHighlightedMention((index) => Math.min(index, Math.max(mentionOptions.length - 1, 0)))
     setMentionOpen(true)
   }
 
@@ -1222,11 +1228,12 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
         <div className="shrink-0 border-t border-[var(--border-subtle)] p-3">
           <InputGroup>
             {mentionOpen && (
-              <div className="absolute inset-x-0 bottom-[calc(100%+0.5rem)] z-50 max-h-[220px] overflow-y-auto rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-lg">
+              <div className="absolute inset-x-0 bottom-[calc(100%+0.5rem)] z-50 max-h-[min(360px,60vh)] overflow-y-auto overscroll-contain rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-lg">
                 {mentionOptions.length > 0 ? (
                   mentionOptions.map((option, index) => (
                     <button
                       key={option.kind === 'file' ? option.path : option.id}
+                      data-scene-mention-index={index}
                       type="button"
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => handleMentionSelect(option)}
