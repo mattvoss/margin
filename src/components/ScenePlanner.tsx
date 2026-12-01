@@ -218,17 +218,19 @@ function cursorParagraph(): string {
   return paragraph
 }
 
-function plannerInputData(element: HTMLElement | null): { text: string; refs: ReferenceFile[] } {
-  if (!element) return { text: '', refs: [] }
+function plannerInputData(element: HTMLElement | null): { text: string; refs: ReferenceFile[]; subagent: string | null } {
+  if (!element) return { text: '', refs: [], subagent: null }
   const refs: ReferenceFile[] = []
+  let subagent: string | null = null
   const clone = element.cloneNode(true) as HTMLElement
   clone.querySelectorAll<HTMLElement>('[data-planner-mention]').forEach((chip) => {
     const path = chip.dataset.path ?? ''
     const name = chip.dataset.name ?? ''
     if (path && name) refs.push({ path, name })
+    if (!subagent && chip.dataset.subagent) subagent = chip.dataset.subagent
     chip.replaceWith(document.createTextNode(chip.dataset.mention ?? `@${name}`))
   })
-  return { text: (clone.innerText ?? clone.textContent ?? '').trim(), refs }
+  return { text: (clone.innerText ?? clone.textContent ?? '').trim(), refs, subagent }
 }
 
 function plannerTextBeforeCaret(element: HTMLElement): string {
@@ -247,12 +249,17 @@ function plannerTextBeforeCaret(element: HTMLElement): string {
   return clone.innerText ?? clone.textContent ?? ''
 }
 
-function createPlannerMentionChip(file: ReferenceFile, mention: string): HTMLSpanElement {
+function createPlannerMentionChip(option: Extract<PlannerMentionOption, { kind: 'file' | 'subagent' }>, mention: string): HTMLSpanElement {
   const chip = document.createElement('span')
   chip.contentEditable = 'false'
   chip.dataset.plannerMention = 'true'
-  chip.dataset.path = file.path
-  chip.dataset.name = file.name
+  if (option.kind === 'file') {
+    chip.dataset.path = option.path
+    chip.dataset.name = option.name
+  } else {
+    chip.dataset.subagent = option.id
+    chip.dataset.name = option.label
+  }
   chip.dataset.mention = mention
   chip.className =
     'mx-0.5 inline-flex max-w-[240px] items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-hover)] px-2 py-0.5 align-middle leading-none text-[10px] font-medium text-[var(--text-heading)]'
@@ -640,6 +647,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
             : null,
         draft_plan: approvedPlan?.content ?? null,
         ref_files: isDraftHandoff ? [] : composer.refs,
+        subagent: isDraftHandoff ? null : composer.subagent,
         available_files: mentionFiles,
         active_filename: activeFilename,
         active_file_path: state.currentFilePath,
@@ -770,6 +778,38 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
       }
       if (option.id === 'draft-scene') setReplyAgent('drafter')
       if (option.prompt) setComposerText(option.prompt)
+      return
+    }
+    if (option.kind === 'subagent') {
+      const editor = inputRef.current
+      const selection = window.getSelection()
+      if (!editor || !selection?.rangeCount) return
+      const range = selection.getRangeAt(0)
+      if (range.startContainer.nodeType !== Node.TEXT_NODE) return
+      const textNode = range.startContainer as Text
+      const before = plannerTextBeforeCaret(editor)
+      const parsed = parseMentionQuery(before)
+      if (!parsed) return
+      const start = range.startOffset - parsed.query.length - 1
+      if (start < 0) return
+      range.setStart(textNode, start)
+      range.deleteContents()
+      const mention = `@${option.id}`
+      const chip = createPlannerMentionChip(option, mention)
+      const spacer = document.createTextNode('\u200B ')
+      const fragment = document.createDocumentFragment()
+      fragment.append(chip, spacer)
+      range.insertNode(fragment)
+      setMentionOpen(false)
+      requestAnimationFrame(() => {
+        const after = document.createRange()
+        after.setStartAfter(spacer)
+        after.collapse(true)
+        selection.removeAllRanges()
+        selection.addRange(after)
+        editor.focus()
+        syncComposerInput()
+      })
       return
     }
     const editor = inputRef.current

@@ -610,6 +610,43 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
 
         const client = loadLlmConfig(settings as never, payload.endpoint_id)
 
+        // An explicit @subagent mention targets one configured writing
+        // specialist directly; it must not silently fall through to the normal
+        // write pipeline (or chat agent).
+        if (payload.subagent && payload.mode !== 'planner_draft') {
+          const stage = WRITING_PIPELINE_STAGES.find((candidate) => candidate.id === payload.subagent)
+          if (!stage) throw new Error(`Unknown subagent: ${payload.subagent}`)
+          const config = agentConfig('write', stage.id)
+          if (!config.enabled) throw new Error(`The ${stage.id} subagent is disabled.`)
+          const referenceContext = [
+            payload.content ? `CURRENT FILE:\n${payload.content}` : '',
+            payload.selected_text ? `SELECTED TEXT:\n${payload.selected_text}` : '',
+            `REQUEST:\n${payload.message}`,
+          ].filter(Boolean).join('\n\n')
+          send({ status: 'generating' })
+          send({ status: 'subagent_started', subagent: stage.id, name: stage.id, task: payload.message, model_used: client.model })
+          const agent = createWriteStageAgent({
+            endpoint: { model: resolveAgentModel(settings, config, client.model), baseUrl: client.baseUrl, providerName: client.providerName, apiKey: client.apiKey },
+            instructions: stage.agentInstructions,
+            temperature: config.temperature,
+            ...(stage.maxOutputTokens == null ? {} : { maxOutputTokens: stage.maxOutputTokens }),
+          })
+          const result = await agent.stream({ messages: [{ role: 'user', content: referenceContext }], abortSignal: signal })
+          let output = ''
+          for await (const part of result.fullStream) {
+            if (part.type === 'text-delta') {
+              output += part.text
+              send({ status: 'chunk', chunk: part.text })
+            } else if (part.type === 'reasoning-delta') {
+              send({ status: 'thinking_chunk', chunk: part.text })
+            }
+          }
+          send({ status: 'planner', agent_role: stage.id === 'prose' ? 'drafter' : 'planner', output, model_used: client.lastModelUsed })
+          send({ status: 'subagent_completed', subagent: stage.id, result: output })
+          c.close()
+          return
+        }
+
         if (isPlanner || isPlannerDraft) {
           send({ status: 'generating' })
           const promptName = isPlannerDraft ? 'scene-drafter.md' : 'scene-planner.md'

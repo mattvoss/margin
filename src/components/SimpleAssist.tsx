@@ -17,6 +17,7 @@ import { scheduleFileRefresh } from '../lib/refreshFiles'
 import { restorePromptMentions, type MentionTarget } from '../lib/promptMentions'
 import { filterMentionFiles, mentionTextFor, type ReferenceFile } from '../lib/fileMentions'
 import { parseMentionQuery } from '../lib/mentionQuery'
+import { PLANNER_MENTION_SUBAGENTS } from '../lib/scenePlannerMentions'
 import {
   activePostProcessPreset,
   normalizePostProcessing,
@@ -266,6 +267,18 @@ function createFileChip(
   return chip
 }
 
+function createSubagentChip(id: string, label: string): HTMLSpanElement {
+  const chip = document.createElement('span')
+  chip.contentEditable = 'false'
+  chip.className = PROMPT_CHIP_CLASS
+  chip.dataset.chip = 'true'
+  chip.dataset.subagent = id
+  chip.dataset.name = label
+  chip.dataset.mention = `@${id}`
+  appendChipText(chip, `@${id}`, { role: 'subagent-remove' }, `Remove @${id} subagent target`)
+  return chip
+}
+
 /**
  * Restore prompt text with `@file` mentions rebuilt as chips. Mentions already
  * in the text keep their place; refs attached to the log are prepended when the
@@ -338,9 +351,11 @@ function getTextBeforeCaret(el: HTMLElement): string {
 function getInputData(el: HTMLElement): {
   text: string
   refPaths: string[]
+  subagent: string | null
   selection: { text: string; from: number; to: number } | null
 } {
   const refPaths: string[] = []
+  const subagent = el.querySelector<HTMLElement>('[data-subagent]')?.dataset.subagent ?? null
   el.querySelectorAll<HTMLElement>('[data-path]').forEach((chip) => {
     refPaths.push(chip.dataset.path ?? '')
   })
@@ -369,7 +384,7 @@ function getInputData(el: HTMLElement): {
       chip.remove()
     }
   })
-  return { text: clone.textContent?.trim() ?? '', refPaths, selection }
+  return { text: clone.textContent?.trim() ?? '', refPaths, subagent, selection }
 }
 
 export function SimpleAssist() {
@@ -994,6 +1009,12 @@ export function SimpleAssist() {
     () => filterMentionFiles(openedFiles, fileQuery, currentFilePath),
     [openedFiles, fileQuery, currentFilePath],
   )
+  const filteredSubagents = useMemo(() => {
+    const query = fileQuery.trim().toLowerCase()
+    return PLANNER_MENTION_SUBAGENTS.filter((agent) =>
+      !query || `${agent.id} ${agent.label} ${agent.description}`.toLowerCase().includes(query),
+    )
+  }, [fileQuery])
 
   const setComposerText = (text: string) => {
     setInstructionText(text)
@@ -1074,6 +1095,36 @@ export function SimpleAssist() {
     }, 0)
   }
 
+  const handleSelectSubagent = (agent: { id: string; label: string }) => {
+    const div = inputRef.current
+    const sel = window.getSelection()
+    if (!sel || !sel.rangeCount || !div) return
+    const range = sel.getRangeAt(0)
+    const textNode = range.startContainer
+    if (textNode.nodeType !== Node.TEXT_NODE || !div.contains(textNode)) return
+    const caretOffset = range.startOffset
+    const parsed = parseMentionQuery((textNode.textContent ?? '').slice(0, caretOffset))
+    if (!parsed) return
+    range.setStart(textNode, parsed.atIndex)
+    range.setEnd(textNode, caretOffset)
+    range.deleteContents()
+    const chip = createSubagentChip(agent.id, agent.label)
+    const spacer = document.createTextNode('\u200B ')
+    const fragment = document.createDocumentFragment()
+    fragment.append(chip, spacer)
+    range.insertNode(fragment)
+    setShowFileDropdown(false)
+    requestAnimationFrame(() => {
+      const after = document.createRange()
+      after.setStartAfter(spacer)
+      after.collapse(true)
+      sel.removeAllRanges()
+      sel.addRange(after)
+      div.focus()
+      handleInput()
+    })
+  }
+
   const handleEdit = async (
     clarificationAnswers: Record<string, string> = writeAnswers,
     retry?: AssistQuestionnaireRequest,
@@ -1149,6 +1200,7 @@ export function SimpleAssist() {
         endpoint_id: settings?.active_endpoint ?? null,
         session_id: activeSessionId,
         ref_files: currentRefFiles.map(f => ({ name: f.name, path: f.path })),
+        subagent: inputData.subagent,
         available_files: openedFiles.map(f => ({ name: f.name, path: f.path })),
         active_filename: activeFilename,
         ...(mode === 'write' ? { write_answers: Object.keys(clarificationAnswers).length ? clarificationAnswers : null } : {}),
@@ -1700,10 +1752,11 @@ export function SimpleAssist() {
       setPendingEditSelection(null)
       return
     }
-    if (showFileDropdown && filteredFiles.length > 0) {
+    const mentionCount = filteredSubagents.length + filteredFiles.length
+    if (showFileDropdown && mentionCount > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
-        setHighlightedIndex((i) => Math.min(i + 1, filteredFiles.length - 1))
+        setHighlightedIndex((i) => Math.min(i + 1, mentionCount - 1))
         return
       }
       if (e.key === 'ArrowUp') {
@@ -1713,7 +1766,11 @@ export function SimpleAssist() {
       }
       if (e.key === 'Enter') {
         e.preventDefault()
-        handleSelectFile(filteredFiles[highlightedIndex])
+        if (highlightedIndex < filteredSubagents.length) {
+          handleSelectSubagent(filteredSubagents[highlightedIndex])
+        } else {
+          handleSelectFile(filteredFiles[highlightedIndex - filteredSubagents.length])
+        }
         return
       }
     }
@@ -1850,8 +1907,14 @@ export function SimpleAssist() {
               ref={dropdownRef}
               className="absolute inset-x-0 bottom-[calc(100%+0.5rem)] z-50 max-h-[220px] overflow-y-auto rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-lg"
             >
-              {filteredFiles.length > 0 ? (
-                filteredFiles.map((file, index) => (
+              {filteredFiles.length > 0 || filteredSubagents.length > 0 ? (
+                [...filteredSubagents.map((agent) => ({ type: 'subagent' as const, agent })), ...filteredFiles.map((file) => ({ type: 'file' as const, file }))].map((item, index) => item.type === 'subagent' ? (
+                  <button key={`subagent-${item.agent.id}`} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => handleSelectSubagent(item.agent)} onMouseEnter={() => setHighlightedIndex(index)} className={`flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left ${index === highlightedIndex ? 'bg-[var(--bg-hover)]' : ''}`}>
+                    <span className="truncate text-[11px] font-medium text-[var(--text)]">@{item.agent.id}</span>
+                    <span className="truncate text-[10px] text-[var(--text-muted)]">{item.agent.label}</span>
+                  </button>
+                ) : (
+                  (() => { const file = item.file; return (
                   <button
                     key={file.path}
                     type="button"
@@ -1867,6 +1930,7 @@ export function SimpleAssist() {
                       {file.path}
                     </span>
                   </button>
+                  ) })
                 ))
               ) : (
                 <div className="px-2 py-2 text-[11px] text-[var(--text-muted)]">

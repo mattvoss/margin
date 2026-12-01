@@ -12,7 +12,23 @@ export interface PlannerMentionFile extends ReferenceFile {
   kind: 'file'
 }
 
-export type PlannerMentionOption = PlannerMentionAction | PlannerMentionFile
+export interface PlannerMentionSubagent {
+  kind: 'subagent'
+  id: string
+  label: string
+  description: string
+}
+
+export type PlannerMentionOption = PlannerMentionAction | PlannerMentionFile | PlannerMentionSubagent
+
+export const PLANNER_MENTION_SUBAGENTS: PlannerMentionSubagent[] = [
+  { kind: 'subagent', id: 'plan', label: 'Scene Plan', description: 'Process this message as a scene-planning specialist.' },
+  { kind: 'subagent', id: 'characters', label: 'Characters', description: 'Process this message as a character specialist.' },
+  { kind: 'subagent', id: 'clothing', label: 'Physical Detail', description: 'Process this message as a physical-detail specialist.' },
+  { kind: 'subagent', id: 'speech', label: 'Dialogue', description: 'Process this message as a dialogue specialist.' },
+  { kind: 'subagent', id: 'plot', label: 'Plot Continuity', description: 'Process this message as a plot-continuity specialist.' },
+  { kind: 'subagent', id: 'prose', label: 'Prose Writer', description: 'Process this message as the prose writer.' },
+]
 
 export const PLANNER_MENTION_ACTIONS: PlannerMentionAction[] = [
   {
@@ -71,5 +87,8 @@ export function plannerMentionOptions(
   const actionOptions = PLANNER_MENTION_ACTIONS.filter(action =>
     !q || `${action.label} ${action.description} ${action.id}`.toLowerCase().includes(q),
   )
-  return [...actionOptions, ...fileOptions]
+  const subagentOptions = PLANNER_MENTION_SUBAGENTS.filter(agent =>
+    !q || `${agent.label} ${agent.description} ${agent.id}`.toLowerCase().includes(q),
+  )
+  return [...subagentOptions, ...actionOptions, ...fileOptions]
 }
