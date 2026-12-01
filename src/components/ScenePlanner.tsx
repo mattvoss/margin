@@ -782,12 +782,12 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     const parsed = parseMentionQuery(before)
     if (!parsed) return
 
-    const mention = mentionTextFor(option, mentionFiles, currentFilePath)
+    const mention = mentionTextFor(file, mentionFiles, currentFilePath)
     const start = range.startOffset - parsed.query.length - 1
     if (start < 0) return
     range.setStart(textNode, start)
     range.deleteContents()
-    const chip = createPlannerMentionChip(option, mention)
+    const chip = createPlannerMentionChip(file, mention)
     const spacer = document.createTextNode('\u200B ')
     const fragment = document.createDocumentFragment()
     fragment.append(chip, spacer)
