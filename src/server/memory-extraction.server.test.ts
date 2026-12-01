@@ -33,6 +33,11 @@ describe('memory extraction', () => {
     expect(parseMemoryCandidates('not json')).toEqual([])
   })
 
+  it('accepts fenced JSON from structured extraction models', () => {
+    expect(parseMemoryCandidates('```json\n{"memories":[{"kind":"character","content":"Elara Vance is a cautious archivist."}]}\n```'))
+      .toEqual([{ kind: 'character', content: 'Elara Vance is a cautious archivist.' }])
+  })
+
   it('extracts and persists candidates without exposing model output', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'margin-memory-'))
     temporaryDirectories.push(directory)

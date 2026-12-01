@@ -65,6 +65,23 @@ describe('workspace Markdown memory indexing', () => {
     await closeMemoryStore(store)
   })
 
+  it('reports an empty extraction as a failed indexing attempt', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'margin-index-'))
+    directories.push(workspace)
+    await writeFile(join(workspace, 'notes.md'), 'A useful note')
+    const store = await openMemoryStore(join(workspace, 'memory.duckdb'))
+    const result = await indexWorkspaceMarkdown({
+      workspaceDir: workspace, workspaceKey: workspace, store, config,
+      embed: async () => [1, 0], extract: async () => [],
+    })
+    expect(result.memoriesSaved).toBe(0)
+    expect(result.failures).toEqual([{
+      path: 'notes.md',
+      reason: 'The memory extractor returned no valid searchable facts.',
+    }])
+    await closeMemoryStore(store)
+  })
+
   it('preserves user mentions when a source file is re-indexed', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'margin-index-'))
     directories.push(workspace)

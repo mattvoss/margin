@@ -52,6 +52,9 @@ export async function indexWorkspaceMarkdown(
         continue
       }
       const candidates = await extract({ path, content, settings: input.settings })
+      if (candidates.length === 0) {
+        throw new Error('The memory extractor returned no valid searchable facts.')
+      }
       const embedded: Array<{ candidate: MemoryCandidate; vector: number[] }> = []
       for (const candidate of candidates) {
         embedded.push({ candidate, vector: await input.embed(candidate.content) })
