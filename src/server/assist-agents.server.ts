@@ -231,6 +231,11 @@ export function logprobProviderOptions(providerName = 'margin'): Record<string, 
   return { openai: { logprobs: 5 } }
 }
 
+/** OpenAI-compatible providers reject logprobs on streamed tool calls. */
+export function canRequestStreamingLogprobs(hasTools: boolean): boolean {
+  return !hasTools
+}
+
 /** Planning subagent: returns the planner JSON for one edit. */
 export function createAssistPlannerAgent(input: {
   endpoint: AssistAgentEndpoint

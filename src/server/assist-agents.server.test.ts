@@ -9,6 +9,7 @@ import {
   createAssistPostProcessAgent,
   createWriteStageAgent,
   createWriteClarificationAgent,
+  canRequestStreamingLogprobs,
   logprobProviderOptions,
   type AssistAgentTelemetry,
 } from './assist-agents.server'
@@ -63,6 +64,11 @@ describe('SimpleAssist agents', () => {
     expect(logprobProviderOptions('margin')).toEqual({
       openai: { logprobs: 5 },
     })
+  })
+
+  it('does not request logprobs for streamed tool calls', () => {
+    expect(canRequestStreamingLogprobs(false)).toBe(true)
+    expect(canRequestStreamingLogprobs(true)).toBe(false)
   })
 
   it('sends logprob options in a prose-generation request', async () => {

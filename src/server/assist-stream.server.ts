@@ -73,6 +73,7 @@ import {
   createWriteClarificationAgent,
   createWriteEvaluationAgent,
   createWriteStageAgent,
+  canRequestStreamingLogprobs,
   logprobProviderOptions,
   type AssistAgentTelemetry,
 } from './assist-agents.server'
@@ -1633,16 +1634,17 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             client.customOpeningTags,
             client.customClosingTags,
           )
-           if (payload.show_logprobs) {
-             console.log(JSON.stringify({ event: 'assist_logprobs_requested', stage: 'edit:writer', provider: client.providerName }))
-           }
+            const requestWriterLogprobs = payload.show_logprobs && canRequestStreamingLogprobs(true)
+            if (requestWriterLogprobs) {
+              console.log(JSON.stringify({ event: 'assist_logprobs_requested', stage: 'edit:writer', provider: client.providerName }))
+            }
            const result = await agent.stream({
              messages: continuationMessages(
                writerMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[],
                pendingAssist?.stage === 'writer' ? pendingAssist : null,
              ),
             abortSignal: signal,
-            ...(payload.show_logprobs ? { providerOptions: logprobProviderOptions(client.providerName) } : {}),
+             ...(requestWriterLogprobs ? { providerOptions: logprobProviderOptions(client.providerName) } : {}),
            })
            const writerSteps = await result.steps
            const writerClarification = writerSteps.flatMap((step) => step.toolCalls).find((call) => call.toolName === 'ask_user')
@@ -1812,16 +1814,17 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             client.customOpeningTags,
             client.customClosingTags,
           )
-           if (payload.show_logprobs) {
-             console.log(JSON.stringify({ event: 'assist_logprobs_requested', stage: 'chat', provider: client.providerName }))
-           }
+            const requestChatLogprobs = payload.show_logprobs && canRequestStreamingLogprobs(true)
+            if (requestChatLogprobs) {
+              console.log(JSON.stringify({ event: 'assist_logprobs_requested', stage: 'chat', provider: client.providerName }))
+            }
            const result = await agent.stream({
              messages: continuationMessages(
                chatMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[],
                pendingAssist?.stage === 'chat' ? pendingAssist : null,
              ),
             abortSignal: signal,
-              ...(payload.show_logprobs ? { providerOptions: logprobProviderOptions(client.providerName) } : {}),
+               ...(requestChatLogprobs ? { providerOptions: logprobProviderOptions(client.providerName) } : {}),
            })
            const chatSteps = await result.steps
            const chatClarification = chatSteps.flatMap((step) => step.toolCalls).find((call) => call.toolName === 'ask_user')
@@ -1986,7 +1989,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               prompt_ms: edit.promptMs,
               tokens_cached: edit.tokensCached,
               slot_id: edit.slotId,
-              logprobs_requested: payload.show_logprobs === true,
+               logprobs_requested: payload.show_logprobs === true && canRequestStreamingLogprobs(true),
               logprobs_received: edit.logprobsReceived,
               logprob_token_count: edit.logprobTokenCount,
             }, ws)
@@ -2049,7 +2052,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             prompt_ms: chat.promptMs,
             tokens_cached: chat.tokensCached,
             slot_id: chat.slotId,
-            logprobs_requested: payload.show_logprobs === true,
+               logprobs_requested: payload.show_logprobs === true && canRequestStreamingLogprobs(true),
             logprobs_received: chat.logprobsReceived,
             logprob_token_count: chat.logprobTokenCount,
           }, ws)
