@@ -1257,6 +1257,9 @@ export async function composeScenePlannerMessages(
   const userParts: string[] = []
   if (activeFilePath) userParts.push(`ACTIVE_FILE: ${activeFilePath}`)
 
+  const selectedText = (req.selected_text ?? '').trim()
+  if (selectedText) userParts.push(`SELECTED_TEXT:\n${selectedText}`)
+
   const draft = (req.content ?? '').replace(/\r\n/g, '\n').trim()
   if (draft) {
     const limit = Math.max(1000, deps.draftTailChars ?? 12000)

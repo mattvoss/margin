@@ -382,7 +382,10 @@ describe('scene planner prompt layout', () => {
         timestamp: '2026-01-03T00:00:00.000Z',
       }),
     ]
-    const built = await composeScenePlannerMessages(request({ ref_files: [{ path: 'characters/elara.md' }] }), {
+    const built = await composeScenePlannerMessages(request({
+      ref_files: [{ path: 'characters/elara.md' }],
+      selected_text: 'The selected scene passage.',
+    }), {
       settings,
       plannerPrompt: 'planner base',
       readFile: async (p: string) => `content-of-${p}`,
@@ -392,6 +395,7 @@ describe('scene planner prompt layout', () => {
     expect(built.system).toBe('planner base')
     expect(built.system).not.toContain('current paragraph')
     expect(built.user).toContain('ACTIVE_FILE: chapters/c1.md')
+    expect(built.user).toContain('SELECTED_TEXT:\nThe selected scene passage.')
     expect(built.user).toContain('CURRENT_DRAFT:\nStart of the draft.')
     expect(built.user).toContain('CURSOR_PARAGRAPH:\nThe current paragraph.')
     expect(built.user.endsWith('USER_MESSAGE:\nWhat happens next?')).toBe(true)
