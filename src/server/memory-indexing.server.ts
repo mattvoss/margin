@@ -22,6 +22,7 @@ export interface WorkspaceMemoryIndexResult {
 export interface IndexWorkspaceMarkdownInput {
   workspaceDir: string
   workspaceKey: string
+  paths?: string[]
   store: MemoryStore
   config: MemoryConfig
   settings?: LlmSettingsLike | null
@@ -33,7 +34,7 @@ export interface IndexWorkspaceMarkdownInput {
 export async function indexWorkspaceMarkdown(
   input: IndexWorkspaceMarkdownInput,
 ): Promise<WorkspaceMemoryIndexResult> {
-  const paths = await listMarkdownFiles(input.workspaceDir)
+  const paths = input.paths ?? await listMarkdownFiles(input.workspaceDir)
   const result: WorkspaceMemoryIndexResult = {
     filesDiscovered: paths.length,
     filesIndexed: 0,
@@ -86,4 +87,25 @@ export async function indexWorkspaceMarkdown(
     }
   }
   return result
+}
+
+export interface IndexWorkspaceFileInput extends IndexWorkspaceMarkdownInput {
+  path: string
+}
+
+/** Index one approved Markdown document, replacing its previous extracted memories. */
+export async function indexWorkspaceFile(
+  input: IndexWorkspaceFileInput,
+): Promise<WorkspaceMemoryIndexResult> {
+  const paths = await listMarkdownFiles(input.workspaceDir)
+  if (!paths.includes(input.path)) {
+    return {
+      filesDiscovered: 0,
+      filesIndexed: 0,
+      memoriesSaved: 0,
+      filesSkipped: 0,
+      failures: [{ path: input.path, reason: 'File is not an available Markdown file in this workspace.' }],
+    }
+  }
+  return indexWorkspaceMarkdown({ ...input, paths: [input.path] })
 }

@@ -46,6 +46,7 @@ import { Route as ApiAssistSimpleLogsRouteImport } from './routes/api.assist.sim
 import { Route as ApiHarnessesIdModelsRouteImport } from './routes/api.harnesses.$id.models'
 import { Route as ApiImagesComfyAnalyzeRouteImport } from './routes/api.images.comfy.analyze'
 import { Route as ApiImagesLogsSplatRouteImport } from './routes/api.images.logs.$'
+import { Route as ApiMemoryIndexFileRouteImport } from './routes/api.memory.index.file'
 import { Route as ApiWorkspaceFilesSplatRouteImport } from './routes/api.workspace.files.$'
 import { Route as ApiWorkspaceFoldersSplatRouteImport } from './routes/api.workspace.folders.$'
 import { Route as ApiWorkspaceMediaSplatRouteImport } from './routes/api.workspace.media.$'
@@ -240,6 +241,11 @@ const ApiImagesLogsSplatRoute = ApiImagesLogsSplatRouteImport.update({
   path: '/$',
   getParentRoute: () => ApiImagesLogsRoute,
 } as any)
+const ApiMemoryIndexFileRoute = ApiMemoryIndexFileRouteImport.update({
+  id: '/index/file',
+  path: '/index/file',
+  getParentRoute: () => ApiMemoryRoute,
+} as any)
 const ApiWorkspaceFilesSplatRoute = ApiWorkspaceFilesSplatRouteImport.update({
   id: '/$',
   path: '/$',
@@ -323,6 +329,7 @@ export interface FileRoutesByFullPath {
   '/api/workspace/media/from-url': typeof ApiWorkspaceMediaFromUrlRoute
   '/api/workspace/profiles/$id': typeof ApiWorkspaceProfilesIdRoute
   '/api/memory/index/': typeof ApiMemoryIndexIndexRoute
+  '/api/memory/index/file': typeof ApiMemoryIndexFileRoute
   '/api/assist/simple/session/$': typeof ApiAssistSimpleSessionSplatRoute
   '/api/assist/simple/stop/$': typeof ApiAssistSimpleStopSplatRoute
 }
@@ -369,6 +376,7 @@ export interface FileRoutesByTo {
   '/api/workspace/media/from-url': typeof ApiWorkspaceMediaFromUrlRoute
   '/api/workspace/profiles/$id': typeof ApiWorkspaceProfilesIdRoute
   '/api/memory/index': typeof ApiMemoryIndexIndexRoute
+  '/api/memory/index/file': typeof ApiMemoryIndexFileRoute
   '/api/assist/simple/session/$': typeof ApiAssistSimpleSessionSplatRoute
   '/api/assist/simple/stop/$': typeof ApiAssistSimpleStopSplatRoute
 }
@@ -416,6 +424,7 @@ export interface FileRoutesById {
   '/api/workspace/media/from-url': typeof ApiWorkspaceMediaFromUrlRoute
   '/api/workspace/profiles/$id': typeof ApiWorkspaceProfilesIdRoute
   '/api/memory/index/': typeof ApiMemoryIndexIndexRoute
+  '/api/memory/index/file': typeof ApiMemoryIndexFileRoute
   '/api/assist/simple/session/$': typeof ApiAssistSimpleSessionSplatRoute
   '/api/assist/simple/stop/$': typeof ApiAssistSimpleStopSplatRoute
 }
@@ -464,6 +473,7 @@ export interface FileRouteTypes {
     | '/api/workspace/media/from-url'
     | '/api/workspace/profiles/$id'
     | '/api/memory/index/'
+    | '/api/memory/index/file'
     | '/api/assist/simple/session/$'
     | '/api/assist/simple/stop/$'
   fileRoutesByTo: FileRoutesByTo
@@ -510,6 +520,7 @@ export interface FileRouteTypes {
     | '/api/workspace/media/from-url'
     | '/api/workspace/profiles/$id'
     | '/api/memory/index'
+    | '/api/memory/index/file'
     | '/api/assist/simple/session/$'
     | '/api/assist/simple/stop/$'
   id:
@@ -556,6 +567,7 @@ export interface FileRouteTypes {
     | '/api/workspace/media/from-url'
     | '/api/workspace/profiles/$id'
     | '/api/memory/index/'
+    | '/api/memory/index/file'
     | '/api/assist/simple/session/$'
     | '/api/assist/simple/stop/$'
   fileRoutesById: FileRoutesById
@@ -850,6 +862,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiImagesLogsSplatRouteImport
       parentRoute: typeof ApiImagesLogsRoute
     }
+    '/api/memory/index/file': {
+      id: '/api/memory/index/file'
+      path: '/index/file'
+      fullPath: '/api/memory/index/file'
+      preLoaderRoute: typeof ApiMemoryIndexFileRouteImport
+      parentRoute: typeof ApiMemoryRoute
+    }
     '/api/workspace/files/$': {
       id: '/api/workspace/files/$'
       path: '/$'
@@ -920,6 +939,7 @@ interface ApiMemoryRouteChildren {
   ApiMemoryStatusRoute: typeof ApiMemoryStatusRoute
   ApiMemoryTestRoute: typeof ApiMemoryTestRoute
   ApiMemoryIndexIndexRoute: typeof ApiMemoryIndexIndexRoute
+  ApiMemoryIndexFileRoute: typeof ApiMemoryIndexFileRoute
 }
 
 const ApiMemoryRouteChildren: ApiMemoryRouteChildren = {
@@ -928,6 +948,7 @@ const ApiMemoryRouteChildren: ApiMemoryRouteChildren = {
   ApiMemoryStatusRoute: ApiMemoryStatusRoute,
   ApiMemoryTestRoute: ApiMemoryTestRoute,
   ApiMemoryIndexIndexRoute: ApiMemoryIndexIndexRoute,
+  ApiMemoryIndexFileRoute: ApiMemoryIndexFileRoute,
 }
 
 const ApiMemoryRouteWithChildren = ApiMemoryRoute._addFileChildren(
