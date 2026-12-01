@@ -782,7 +782,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     const parsed = parseMentionQuery(before)
     if (!parsed) return
 
-    const mention = mentionTextFor(file, mentionFiles, currentFilePath)
+    const mention = mentionTextFor(option, mentionFiles, currentFilePath)
     const start = range.startOffset - parsed.query.length - 1
     if (start < 0) return
     range.setStart(textNode, start)
