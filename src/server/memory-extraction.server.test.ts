@@ -38,6 +38,14 @@ describe('memory extraction', () => {
       .toEqual([{ kind: 'character', content: 'Elara Vance is a cautious archivist.' }])
   })
 
+  it('recovers memory entries when a model leaves quotes unescaped in content', () => {
+    const raw = '```json\n{"memories":[{"kind":"chapter","content":"Matt is a developer."},{"kind":"chapter","content":"The unicorn calls his former life a "bad dream"."}]}\n```'
+    expect(parseMemoryCandidates(raw)).toEqual([
+      { kind: 'chapter', content: 'Matt is a developer.' },
+      { kind: 'chapter', content: 'The unicorn calls his former life a "bad dream".' },
+    ])
+  })
+
   it('extracts and persists candidates without exposing model output', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'margin-memory-'))
     temporaryDirectories.push(directory)

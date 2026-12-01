@@ -32,6 +32,26 @@ const kinds = new Set<MemoryKind>(['fact', 'preference', 'skill', 'project_conte
 const MAX_CANDIDATES = 12
 const MAX_CONTENT_CHARS = 1000
 
+function parseTolerantMemoryEntries(raw: string): unknown[] {
+  const entries: unknown[] = []
+  const entryPattern = /"kind"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"\s*,\s*"content"\s*:\s*"([\s\S]*?)(?="\s*}\s*(?:,\s*\{|\]\s*}))/g
+  for (const match of raw.matchAll(entryPattern)) {
+    const kind = match[1]
+    const contentRaw = match[2]
+    let content: string
+    try {
+      content = JSON.parse(`"${contentRaw}"`) as string
+    } catch {
+      // Some models leave quotation marks inside content unescaped. The
+      // constrained entry pattern has already found the entry boundary, so
+      // retain the text and let the normal candidate validation apply.
+      content = contentRaw.replace(/\\([\\"/bfnrt])/g, '$1')
+    }
+    entries.push({ kind, content })
+  }
+  return entries
+}
+
 export function parseMemoryCandidates(raw: string): MemoryCandidate[] {
   const candidatesToParse = [
     raw.trim(),
@@ -53,6 +73,10 @@ export function parseMemoryCandidates(raw: string): MemoryCandidate[] {
         // Try the next common response shape.
       }
     }
+  }
+  if (!parsed) {
+    const tolerantEntries = parseTolerantMemoryEntries(raw)
+    if (tolerantEntries.length > 0) parsed = { memories: tolerantEntries }
   }
   if (!parsed || typeof parsed !== 'object' || !Array.isArray((parsed as { memories?: unknown }).memories)) return []
 
