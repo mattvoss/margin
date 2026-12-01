@@ -111,6 +111,14 @@ function isCompleteScenePlan(text: string): boolean {
   return /(?:SCENE GOAL|BEATS)\s*:/i.test(text)
 }
 
+function sceneWorkflow(text: string): 'light_edit' | 'substantial_rewrite' | 'restart' | null {
+  const match = text.match(/WORKFLOW\s*:\s*(LIGHT_EDIT|SUBSTANTIAL_REWRITE|RESTART_WITH_NEW_OPTIONS)/i)
+  if (!match) return null
+  if (match[1].toUpperCase() === 'LIGHT_EDIT') return 'light_edit'
+  if (match[1].toUpperCase() === 'SUBSTANTIAL_REWRITE') return 'substantial_rewrite'
+  return 'restart'
+}
+
 type ModelChoice =
   | { kind: 'endpoint'; id: string }
   | { kind: 'harness'; id: string }
@@ -498,7 +506,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
           typeof latest?.completion_tokens === 'number' ? latest.completion_tokens : 0,
         )
         const latestAssistant = [...restored].reverse().find((message) => message.role === 'assistant')
-        setReplyAgent(latestAssistant?.agent ?? 'planner')
+        setReplyAgent(latestAssistant?.agent === 'drafter' ? 'planner' : latestAssistant?.agent ?? 'planner')
         setMessages((prev) => (prev.length > 0 ? prev : restored))
       })
       .catch((err) => {
@@ -562,7 +570,9 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     retryAnswers?: Record<string, string>,
   ) => {
     const isDraftHandoff = !!approvedPlan
-    const isDrafting = isDraftHandoff || replyAgent === 'drafter'
+    // Follow-up guidance after a completed draft returns to the planner for
+    // workflow triage. Only the explicit approval button starts drafting.
+    const isDrafting = isDraftHandoff
     const composer = plannerInputData(inputRef.current)
     const text = retryMessage ?? (isDraftHandoff ? 'Draft this scene from the approved plan.' : composer.text)
     if (!text || isStreaming) return
@@ -625,7 +635,8 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
           incomplete: !trimmedContent,
         },
       ])
-      setReplyAgent(agentRole)
+       // A completed draft is followed by planner triage, not another draft.
+       setReplyAgent(isDrafting ? 'planner' : agentRole)
     }
 
     try {
@@ -1012,7 +1023,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
                           <AssistMarkdown className="assist-markdown">
                             {message.content}
                           </AssistMarkdown>
-                          {message.agent === 'planner' && message.planReady && (
+                           {message.agent === 'planner' && message.planReady && sceneWorkflow(message.content) !== 'restart' && (
                             <Button
                               variant="outline"
                               size="sm"

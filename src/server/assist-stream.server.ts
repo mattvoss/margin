@@ -689,10 +689,12 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                console.warn(`Scene drafter memory recall unavailable: ${errMsg(error)}`)
                return ''
              })
-             const specialistStages = WRITING_PIPELINE_STAGES.filter((stage) => {
-               if (stage.id === 'prose') return false
-               return agentConfig('write', stage.id).enabled
-             })
+              const requestedWorkflow = payload.draft_plan?.match(/WORKFLOW\s*:\s*(LIGHT_EDIT|SUBSTANTIAL_REWRITE|RESTART_WITH_NEW_OPTIONS)/i)?.[1]?.toUpperCase()
+              const specialistStages = WRITING_PIPELINE_STAGES.filter((stage) => {
+                if (stage.id === 'prose') return false
+                if (requestedWorkflow === 'LIGHT_EDIT') return stage.id === 'plan'
+                return agentConfig('write', stage.id).enabled
+              })
              const specialistContext = [
                composed.files ? `REFERENCE FILES:\n${composed.files}` : '',
                composed.user,
