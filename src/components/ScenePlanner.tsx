@@ -787,7 +787,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     if (start < 0) return
     range.setStart(textNode, start)
     range.deleteContents()
-    const chip = createPlannerMentionChip(file, mention)
+    const chip = createPlannerMentionChip(option, mention)
     const spacer = document.createTextNode('\u200B ')
     const fragment = document.createDocumentFragment()
     fragment.append(chip, spacer)
