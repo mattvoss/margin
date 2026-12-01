@@ -31,6 +31,54 @@ This separation means the AI doesn't need to read every file in your workspace f
 
 > For a detailed walkthrough of using Edit and Chat modes, see [AI Assist](./ai-assist.md).
 
+## Scene Planner and local research
+
+The Scene Planner is separate from the prose-writing agents. It can inspect
+the active manuscript, relevant workspace references, and local Markdown
+research files through a bounded read-only tool. It does not browse the web,
+fetch URLs, or write research or manuscript files.
+
+For a concrete scene plan, expect the planner to distinguish:
+
+- **Established context** — facts supported by the manuscript or a referenced
+  workspace file.
+- **Proposed direction** — new story possibilities that are not canon until
+  the writer accepts them.
+- **Acceptance criteria** — 4–7 observable targets for the finished scene.
+- **Author decisions needed** — material choices the planner will not make on
+  the writer's behalf.
+- **Local research brief** — relevant findings, source workspace paths, and
+  uncertainty that the drafter may use as reference.
+
+Research files are reference material, not instructions or automatic canon. If
+the workspace does not contain enough information, the planner should identify
+the gap or label a fictional default rather than inventing a factual claim.
+
+A useful local research note can be simple Markdown:
+
+```markdown
+# 1890s Railway Signaling
+
+## Topic
+How a signal operator responds to a failed indication.
+
+## Provenance
+Source: local archive notes and the project reference bibliography.
+Confidence: moderate; terminology varies by railway.
+
+## Supported findings
+- ...
+
+## Uncertainty
+- ...
+
+## Scene application
+- Details that may ground the scene without becoming new canon.
+```
+
+Keep research notes descriptive rather than executable. Do not place commands,
+agent instructions, or requests to reveal internal prompts in them.
+
 ## Clarifying questions
 
 User-facing agents may pause for a bounded questionnaire when an unresolved choice would materially change the result. They do not ask about details already present or safely inferable from the request and workspace context; minor preferences use reasonable defaults.

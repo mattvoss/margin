@@ -443,6 +443,30 @@ describe('scene planner prompt layout', () => {
     )
     expect(built.user.endsWith('USER_MESSAGE:\nDraft this scene from my approved plan.')).toBe(true)
   })
+
+  it('includes explicitly referenced local research once alongside the approved plan', async () => {
+    const built = await composeScenePlannerMessages(
+      request({
+        ref_files: [{ path: 'research/railway.md' }],
+        draft_plan: 'SCENE GOAL:\nUse the signal failure as the turning point.',
+        message: 'Revise the plan using the local railway research.',
+        available_files: [
+          { name: 'railway.md', path: 'research/railway.md' },
+        ],
+      }),
+      {
+        settings,
+        plannerPrompt: 'planner instructions',
+        readFile: async (path: string) => `research-content:${path}`,
+        includeHistory: false,
+      },
+    )
+
+    expect(built.files).toContain('--- ACTIVE FILE: chapters/c1.md ---\nStart of the draft.\n\nThe current paragraph.')
+    expect(built.files).toContain('--- FILE: research/railway.md ---\nresearch-content:research/railway.md')
+    expect(built.user).toContain('APPROVED_SCENE_PLAN:\nSCENE GOAL:\nUse the signal failure as the turning point.')
+    expect(built.files?.match(/research-content:research\/railway\.md/g)).toHaveLength(1)
+  })
 })
 
 describe('simple assist request normalization', () => {

@@ -51,6 +51,33 @@ describe('scene agents', () => {
     expect(readFile).toHaveBeenCalledWith('notes/outline.md')
   })
 
+  it('bounds local research reads and keeps them read-only', async () => {
+    const research = 'x'.repeat(20_001)
+    const planner = createScenePlannerAgent({
+      endpoint,
+      instructions: 'Use local research only.',
+      availableFiles: [{ name: 'research.md', path: 'research/scene.md' }],
+      readFile: async () => research,
+    })
+
+    expect(Object.keys(planner.tools)).not.toContain('search_web')
+    expect(Object.keys(planner.tools)).not.toContain('write_workspace_file')
+
+    const fileTool = planner.tools.read_workspace_file as unknown as {
+      execute: (
+        input: { path: string },
+        options: { abortSignal?: AbortSignal },
+      ) => Promise<{ content: string }>
+    }
+    const result = await fileTool.execute(
+      { path: 'research/scene.md' },
+      { abortSignal: new AbortController().signal },
+    )
+
+    expect(result.content).toHaveLength(20_000 + '\n\n[File truncated for context.]'.length)
+    expect(result.content).toContain('[File truncated for context.]')
+  })
+
   it('streams a drafting-agent response through the configured OpenAI-compatible endpoint', async () => {
     const encoder = new TextEncoder()
     const chunks = [

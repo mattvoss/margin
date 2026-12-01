@@ -73,7 +73,7 @@ export function createScenePlannerAgent(input: {
       ...clarificationTools,
       read_workspace_file: tool({
         description:
-          'Read a Markdown file from the current workspace when more story context is needed. This tool cannot modify files.',
+          'Read an available Markdown file from the current workspace when more story context or local research is needed. This read-only tool cannot modify files, search the web, fetch URLs, or perform external research.',
         inputSchema: z.object({
           path: z.string().describe('Exact workspace-relative path from the available files list.'),
         }),
