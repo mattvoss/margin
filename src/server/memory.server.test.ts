@@ -10,6 +10,7 @@ import {
   openMemoryStore,
   recoverMemoryStore,
   archiveMemory,
+  clearMemories,
   listMemories,
   saveMemory,
   saveMemoryText,
@@ -74,6 +75,27 @@ describe('memory store', () => {
       minimumScore: 0.45,
       maxPromptChars: 6000,
     })
+  })
+
+  it('clears active and archived memories only for the requested workspace', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'margin-memory-'))
+    temporaryDirectories.push(directory)
+    const store = await openMemoryStore(join(directory, 'memory.duckdb'))
+    await saveMemory(store, {
+      workspaceKey: 'workspace-a', kind: 'fact', content: 'remove me', embedding: [1, 0],
+    })
+    const archived = await saveMemory(store, {
+      workspaceKey: 'workspace-a', kind: 'fact', content: 'also remove me', embedding: [0, 1],
+    })
+    await archiveMemory(store, { workspaceKey: 'workspace-a', memoryId: archived })
+    await saveMemory(store, {
+      workspaceKey: 'workspace-b', kind: 'fact', content: 'keep me', embedding: [1, 1],
+    })
+
+    await expect(clearMemories(store, { workspaceKey: 'workspace-a' })).resolves.toBe(2)
+    await expect(listMemories(store, { workspaceKey: 'workspace-a', includeArchived: true })).resolves.toEqual([])
+    await expect(listMemories(store, { workspaceKey: 'workspace-b' })).resolves.toHaveLength(1)
+    await store.close()
   })
 
   it('enables embeddings only when the active Settings endpoint has an embedding model', () => {

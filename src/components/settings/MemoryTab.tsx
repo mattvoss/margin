@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Archive, CheckCircle2, CircleAlert, RefreshCw } from 'lucide-react'
+import { Archive, CheckCircle2, CircleAlert, RefreshCw, Trash2 } from 'lucide-react'
 import { API_BASE, apiFetch } from '../../lib/api'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useEditorStore } from '../../stores/editorStore'
@@ -132,6 +132,20 @@ export function MemorySettings({ query }: { query: string }) {
     }
   }
 
+  const clearAll = async () => {
+    if (!window.confirm('Clear all memories for this workspace? This permanently deletes active and archived memories and cannot be undone.')) return
+    setError(null)
+    try {
+      const response = await apiFetch(`${API_BASE}/api/memory`, { method: 'DELETE' })
+      const body = await response.json().catch(() => null) as { cleared?: number; detail?: string } | null
+      if (!response.ok) throw new Error(body && typeof body.detail === 'string' ? body.detail : 'Could not clear memories.')
+      setIndexResult(null)
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not clear memories.')
+    }
+  }
+
   const updateMentions = async (memory: Memory, paths: string[]) => {
     setEditingMentions(memory.memoryId)
     try {
@@ -183,6 +197,9 @@ export function MemorySettings({ query }: { query: string }) {
                 </button>
                 <button onClick={() => void indexMarkdown()} disabled={indexing || status?.state !== 'ready'} className="self-start inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] disabled:opacity-50" aria-label="Index all Markdown files">
                   <RefreshCw size={13} /> {indexing ? 'Indexing…' : 'Index Markdown files'}
+                </button>
+                <button onClick={() => void clearAll()} disabled={loading || !status || (status.activeCount === 0 && status.archivedCount === 0)} className="self-start inline-flex items-center gap-1.5 text-[12px] text-red-600 hover:text-red-700 disabled:opacity-50" aria-label="Clear all memories">
+                  <Trash2 size={13} /> Clear all memories
                 </button>
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)]">Indexing sends Markdown content to the configured LLM and embedding providers. Existing memories generated from each file are replaced after successful indexing.</p>

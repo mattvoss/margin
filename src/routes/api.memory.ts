@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { err, json, readJson } from '../server/http.server'
 import {
   createMemoryEmbedder,
+  clearMemories,
   listMemories,
   memoryConfig,
   openMemoryStore,
@@ -63,6 +64,17 @@ export const Route = createFileRoute('/api/memory')({
             sourceMessage: typeof body.sourceMessage === 'string' ? body.sourceMessage : null,
           })
           return json({ memoryId }, 201)
+        } finally {
+          await store.close()
+        }
+      },
+      DELETE: async ({ request }) => {
+        const workspace = await requestWorkspaceDir(request)
+        const config = memoryConfig(process.env, await requestSettings(request))
+        const store = await openMemoryStore(config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
+        try {
+          const cleared = await clearMemories(store, { workspaceKey: workspace })
+          return json({ status: 'ok', cleared })
         } finally {
           await store.close()
         }

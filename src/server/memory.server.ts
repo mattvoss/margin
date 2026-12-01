@@ -610,6 +610,21 @@ export async function archiveMemory(
   return rows.length > 0
 }
 
+/** Permanently remove all active and archived memories for one workspace. */
+export async function clearMemories(
+  store: MemoryStore,
+  input: { workspaceKey: string },
+): Promise<number> {
+  const workspaceKey = validateText(input.workspaceKey, 'workspaceKey')
+  const rows = await store.all<{ count: number }>(
+    'SELECT count(*) AS count FROM memories WHERE workspace_key = ?',
+    workspaceKey,
+  )
+  await store.run('DELETE FROM memory_mentions WHERE workspace_key = ?', workspaceKey)
+  await store.run('DELETE FROM memories WHERE workspace_key = ?', workspaceKey)
+  return Number(rows[0]?.count ?? 0)
+}
+
 export async function archiveMemoriesBySource(
   store: MemoryStore,
   input: { workspaceKey: string; sourceMessage: string },
