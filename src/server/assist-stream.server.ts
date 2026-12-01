@@ -635,18 +635,16 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
              historyMode: ['planner', 'planner_draft'],
            })
            let recalledMemory = ''
-           if (!isPlannerDraft) {
+           const contextNotes: string[] = []
+           if (isPlannerDraft) {
              recalledMemory = await recallMemoryContext(
                ws,
                payload.message,
                memoryConfig(process.env, settings),
              ).catch((error) => {
-               console.warn(`Scene planner memory recall unavailable: ${errMsg(error)}`)
+               console.warn(`Scene drafter memory recall unavailable: ${errMsg(error)}`)
                return ''
              })
-           }
-           const contextNotes: string[] = []
-           if (!isPlannerDraft) {
              const specialistStages = WRITING_PIPELINE_STAGES.filter((stage) => {
                if (stage.id === 'prose') return false
                return agentConfig('write', stage.id).enabled
@@ -718,7 +716,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
            const agent = isPlannerDraft
              ? createSceneDraftingAgent({
                  endpoint: client,
-                 instructions: composed.system,
+                 instructions: plannerInstructions,
                })
              : createScenePlannerAgent({
                  endpoint: client,
