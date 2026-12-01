@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useEffectEvent, useRef, useCallback, useMemo, useReducer } from 'react'
-import { ArrowUp, Check, ChevronDown, Compass, Copy, CornerDownLeft, Eye, Brain, Loader2, Settings, Square, Trash2, Users, ListTodo, SquareChartGantt, Undo2, ChartNoAxesColumnIncreasing } from 'lucide-react'
+import { ArrowUp, Check, ChevronDown, Compass, Copy, CornerDownLeft, Eye, Brain, Loader2, Settings, Square, Trash2, ListTodo, SquareChartGantt, Undo2, ChartNoAxesColumnIncreasing } from 'lucide-react'
 import { useEditorStore } from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useCharactersStore } from '../stores/charactersStore'
 import { CharacterDialog } from './CharacterDialog'
+import { CurrentStateButton } from './CurrentStateButton'
 import { ScenePlanner } from './ScenePlanner'
 import { toast } from '../stores/toastStore'
 import { API_BASE, apiFetch } from '../lib/api'
@@ -382,14 +383,6 @@ export function SimpleAssist() {
   const openedFiles = useEditorStore((s) => s.openedFiles)
   const currentFilePath = useEditorStore((s) => s.currentFilePath)
   const updateFileContent = useEditorStore((s) => s.updateFileContent)
-  const characterState = useCharactersStore((s) => s.state)
-  const charactersTracking = useCharactersStore((s) => s.tracking)
-  const charactersError = useCharactersStore((s) => s.error)
-  const setCharactersDialogOpen = useCharactersStore((s) => s.setDialogOpen)
-  const activeCharacterCount = useMemo(
-    () => (characterState?.characters ?? []).filter((character) => character.active).length,
-    [characterState],
-  )
   const [isWorking, setIsWorking] = useState(false)
   const [, setIsPlanning] = useState(false)
   const [, setIsGenerating] = useState(false)
@@ -2067,46 +2060,7 @@ export function SimpleAssist() {
               </HoverCard>
             ) : null}
 
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <InputGroupButton
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className={`relative ${activeContextWindow ? '' : 'ml-auto'}`}
-                    onClick={() => setCharactersDialogOpen(true)}
-                    title="Current State"
-                    aria-label="Open current state"
-                  >
-                    <Users
-                      className={`size-4 ${charactersTracking ? 'animate-pulse' : ''}`}
-                    />
-                    {activeCharacterCount > 0 && (
-                      <span className="absolute -top-1 -right-1 min-w-[13px] h-[13px] px-[3px] rounded-full bg-[var(--accent-brown)] text-[var(--text-inverse)] text-[8px] leading-[13px] text-center font-medium tabular-nums">
-                        {activeCharacterCount}
-                      </span>
-                    )}
-                    {charactersError && (
-                      <span className="absolute -bottom-0.5 -left-0.5 h-1.5 w-1.5 rounded-full bg-red-500" />
-                    )}
-                  </InputGroupButton>
-                }
-              />
-              <TooltipContent
-                side="top"
-                align="end"
-                className="max-w-[280px] whitespace-normal bg-[var(--bg-elevated)] border-[var(--border)] text-[10.5px]"
-              >
-                {charactersTracking
-                  ? 'Updating story state…'
-                  : charactersError
-                    ? `Character tracker: ${charactersError}`
-                    : activeCharacterCount > 0
-                      ? `${activeCharacterCount} active character${activeCharacterCount === 1 ? '' : 's'} — view current state`
-                      : 'Current State'}
-              </TooltipContent>
-            </Tooltip>
+            <CurrentStateButton className={activeContextWindow ? '' : 'ml-auto'} />
 
             {writeQuestions.length > 0 && !isWorking ? (
               <AgentQuestionnaire

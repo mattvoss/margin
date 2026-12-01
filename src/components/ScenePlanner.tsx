@@ -22,7 +22,6 @@ import {
   Loader2,
   Plus,
   Square,
-  Users,
   Wrench,
   X,
 } from 'lucide-react'
@@ -78,6 +77,7 @@ import { Trace, TraceIcon, TraceLine, TraceTitle } from '@/components/ui/trace'
 import { Context, ContextLabel, ContextValue } from '@/components/ui/context'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
 import { Progress } from '@/components/ui/progress'
+import { CurrentStateButton } from './CurrentStateButton'
 
 interface PlannerHarness {
   id: string
@@ -1271,17 +1271,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
                   </HoverCardContent>
                 </HoverCard>
               )}
-              <InputGroupButton
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className={contextWindow ? undefined : 'ml-auto'}
-                onClick={() => setCharactersDialogOpen(true)}
-                aria-label="Open character dialog"
-                title="Characters"
-              >
-                <Users className="size-4" />
-              </InputGroupButton>
+              <CurrentStateButton className={contextWindow ? '' : 'ml-auto'} />
               {isStreaming ? (
                 <InputGroupButton
                   type="button"
