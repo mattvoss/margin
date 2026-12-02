@@ -2177,7 +2177,8 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             logprobs_received: chat.logprobsReceived,
              logprob_token_count: chat.logprobTokenCount,
            }, ws)
-           if (chatMemoryConfig.enabled && chatMemoryConfig.extractionEnabled) {
+            const chatMemoryConfig = memoryConfig(process.env, settings)
+            if (chatMemoryConfig.enabled && chatMemoryConfig.extractionEnabled) {
              let memoryStore: Awaited<ReturnType<typeof openMemoryStore>> | null = null
              try {
                memoryStore = await openMemoryStore(chatMemoryConfig.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
