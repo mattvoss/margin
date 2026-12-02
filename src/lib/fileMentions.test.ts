@@ -158,6 +158,11 @@ describe('filterMentionFiles', () => {
     const result = filterMentionFiles([{ name: 'scene-notes.md', path: 'research/scene-notes.md' }], 'scenenotes')
     expect(result).toHaveLength(1)
   })
+
+  it('ignores malformed file entries instead of throwing', () => {
+    expect(filterMentionFiles([undefined, null, { name: 'notes.md', path: 'notes.md' }], 'notes'))
+      .toEqual([{ name: 'notes.md', path: 'notes.md' }])
+  })
 })
 
 describe('isReferenceablePath', () => {

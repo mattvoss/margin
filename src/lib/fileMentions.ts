@@ -218,12 +218,16 @@ export function mentionTextFor(
  * alphabetical path order.
  */
 export function filterMentionFiles(
-  files: ReferenceFile[],
+  files: Array<ReferenceFile | null | undefined>,
   query: string,
   currentPath?: string | null,
 ): ReferenceFile[] {
   const q = query.trim().toLowerCase()
-  const candidates = files.filter((file) => isReferenceablePath(file.path) && file.path !== currentPath)
+  const candidates = files.filter(
+    (file): file is ReferenceFile =>
+      !!file && typeof file.name === 'string' && typeof file.path === 'string' &&
+      isReferenceablePath(file.path) && file.path !== currentPath,
+  )
   const ranked = rankMentionCandidates(candidates, q, (file) => [file.name, file.path])
   return q ? ranked : ranked.sort((a, b) => a.path.localeCompare(b.path))
 }

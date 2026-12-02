@@ -1026,7 +1026,10 @@ export function SimpleAssist() {
   const filteredFiles = useMemo(
     () => {
       const files = new Map<string, ReferenceFile>()
-      for (const file of [...workspaceMentionFiles, ...openedFiles]) files.set(file.path, file)
+      for (const file of [...workspaceMentionFiles, ...openedFiles]) {
+        if (!file || typeof file.path !== 'string' || typeof file.name !== 'string') continue
+        files.set(file.path, { name: file.name, path: file.path })
+      }
       return filterMentionFiles([...files.values()], fileQuery, currentFilePath)
     },
     [openedFiles, workspaceMentionFiles, fileQuery, currentFilePath],

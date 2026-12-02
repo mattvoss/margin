@@ -377,6 +377,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
   const mentionFiles = useMemo(() => {
     const files = new Map<string, ReferenceFile>()
     for (const file of [...availableFiles, ...openedFiles]) {
+      if (!file || typeof file.path !== 'string' || typeof file.name !== 'string') continue
       files.set(file.path, { name: file.name, path: file.path })
     }
     return [...files.values()]
