@@ -46,6 +46,7 @@ export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerPro
   onFocus,
 }, ref) => {
   const lastExternalValue = useRef(value)
+  const suggestionOpen = useRef(false)
   const callbacks = useRef({ getMentionItems, onMentionSelected, onFocus })
   callbacks.current = { getMentionItems, onMentionSelected, onFocus }
   const editor = useEditor({
@@ -55,6 +56,7 @@ export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerPro
         getItems: (query) => callbacks.current.getMentionItems(query),
         emptyMessage: emptyMentionMessage,
         onSelect: (item) => callbacks.current.onMentionSelected?.(item),
+        onSuggestionOpenChange: (open) => { suggestionOpen.current = open },
       }),
       SelectionTag,
     ],
@@ -74,6 +76,9 @@ export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerPro
           return false
         }
         if (event.key === 'Enter' && !event.shiftKey) {
+          // Let the suggestion plugin consume Enter and insert the highlighted
+          // mention. Submitting here would send the pre-selection text.
+          if (suggestionOpen.current) return false
           onSubmit()
           return true
         }

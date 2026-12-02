@@ -4,15 +4,18 @@ import { type SuggestionKeyDownProps, type SuggestionProps } from '@tiptap/sugge
 import { MentionList } from './MentionList'
 import type { ComposerMention } from './types'
 import { suggestionPosition } from './suggestionPosition'
+import { rankMentionCandidates } from '../../lib/fileMentions'
 
 export function createMentionExtension({
   getItems,
   emptyMessage,
   onSelect,
+  onSuggestionOpenChange,
 }: {
   getItems: (query: string) => ComposerMention[]
   emptyMessage: string
   onSelect?: (item: ComposerMention) => boolean | void
+  onSuggestionOpenChange?: (open: boolean) => void
 }) {
   return Mention.extend({
     addAttributes() {
@@ -36,7 +39,11 @@ export function createMentionExtension({
     ],
     suggestion: {
       char: '@',
-      items: ({ query }) => getItems(query),
+       items: ({ query }) => rankMentionCandidates(
+         getItems(query),
+         query,
+         (item) => [item.label, item.id, item.kind === 'file' ? `${item.name} ${item.path}` : item.description ?? ''],
+       ),
       command: ({ editor, range, props }) => {
         editor.chain().focus().insertContentAt(range, [{ type: 'mention', attrs: props }]).run()
       },
@@ -76,6 +83,7 @@ export function createMentionExtension({
 
         return {
           onStart: (props: SuggestionProps<ComposerMention>) => {
+            onSuggestionOpenChange?.(true)
             popup = document.createElement('div')
             popup.className = 'fixed z-[100]'
             document.body.appendChild(popup)
@@ -108,6 +116,7 @@ export function createMentionExtension({
             return false
           },
           onExit: () => {
+            onSuggestionOpenChange?.(false)
             root?.unmount()
             popup?.remove()
             root = null
