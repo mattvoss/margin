@@ -3,6 +3,7 @@ import Mention from '@tiptap/extension-mention'
 import { type SuggestionKeyDownProps, type SuggestionProps } from '@tiptap/suggestion'
 import { MentionList } from './MentionList'
 import type { ComposerMention } from './types'
+import { suggestionPosition } from './suggestionPosition'
 
 export function createMentionExtension({
   getItems,
@@ -50,8 +51,12 @@ export function createMentionExtension({
           if (!popup) return
           const rect = props.clientRect?.()
           if (rect) {
-            popup.style.left = `${rect.left}px`
-            popup.style.top = `${rect.bottom + 6}px`
+            const position = suggestionPosition(rect, { width: window.innerWidth, height: window.innerHeight })
+            popup.style.left = `${position.left}px`
+            popup.style.top = `${position.placement === 'above' ? position.top - position.maxHeight : position.top}px`
+            popup.style.maxHeight = `${position.maxHeight}px`
+            popup.style.overflowY = 'auto'
+            popup.dataset.placement = position.placement
           }
           const items = props.items
           selectedIndex = Math.min(selectedIndex, Math.max(items.length - 1, 0))

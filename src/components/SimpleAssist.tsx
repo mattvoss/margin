@@ -487,25 +487,28 @@ export function SimpleAssist() {
   const abortRef = useRef<AbortController | null>(null)
   const wasAbortedRef = useRef(false)
 
-  useEffect(() => {
-    let cancelled = false
-    apiFetch(`${API_BASE}/api/workspace/files`, {
+  const refreshMentionFiles = useCallback(async () => {
+    try {
+      const res = await apiFetch(`${API_BASE}/api/workspace/files`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(workspacePayload(settings?.linked_workspace_dir)),
-    })
-      .then((res) => (res.ok ? res.json() : []))
-      .then((data: unknown) => {
-        if (!cancelled && Array.isArray(data)) {
-          setWorkspaceMentionFiles(data.filter(
-            (file): file is ReferenceFile =>
-              typeof file?.name === 'string' && typeof file?.path === 'string',
-          ))
-        }
       })
-      .catch((error) => console.error('Failed to load mention files:', error))
-    return () => { cancelled = true }
-  }, [settings?.linked_workspace_dir])
+      const data: unknown = res.ok ? await res.json() : []
+      if (Array.isArray(data)) {
+        setWorkspaceMentionFiles(data.filter(
+          (file): file is ReferenceFile =>
+            typeof file?.name === 'string' && typeof file?.path === 'string',
+        ))
+      }
+    } catch (error) {
+      console.error('Failed to load mention files:', error)
+    }
+  }, [settings])
+
+  useEffect(() => {
+    queueMicrotask(() => { void refreshMentionFiles() })
+  }, [refreshMentionFiles])
 
   // Pre-fill the input box with a previous prompt so it can be edited and
   // re-sent. Every file the log tagged comes back as a chip: mentions already
@@ -1478,7 +1481,8 @@ export function SimpleAssist() {
             value={instructionText}
             onChange={(output) => { setComposerOutput(output); setInstructionText(output.text) }}
             onSubmit={() => { if (instructionText && !isWorking) void (mode === 'chat' ? handleChat() : handleEdit()) }}
-            getMentionItems={(query) => mentionItems.filter((item) => `${item.id} ${item.label} ${item.kind === 'file' ? `${item.name} ${item.path}` : item.description ?? ''}`.toLowerCase().includes(query.toLowerCase()))}
+             getMentionItems={(query) => mentionItems.filter((item) => `${item.id} ${item.label} ${item.kind === 'file' ? `${item.name} ${item.path}` : item.description ?? ''}`.toLowerCase().includes(query.toLowerCase()))}
+             onFocus={() => { void refreshMentionFiles() }}
             emptyMentionMessage="No matching workspace files or subagents"
             placeholder={mode === 'chat' ? 'Ask a question…' : mode === 'write' ? 'Describe what to write…' : 'Describe changes…'}
             ariaLabel={mode === 'chat' ? 'AI assistant message' : mode === 'write' ? 'Writing instruction' : 'Edit instruction'}

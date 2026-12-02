@@ -24,7 +24,7 @@ export function MentionList({
     <div
       role="listbox"
       aria-label="Mention suggestions"
-      className="max-h-[min(360px,60vh)] overflow-y-auto overscroll-contain rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-lg"
+      className="overflow-y-auto overscroll-contain rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-lg"
     >
       {items.length === 0 ? (
         <div role="status" className="px-2 py-2 text-[11px] text-[var(--text-muted)]">{emptyMessage}</div>

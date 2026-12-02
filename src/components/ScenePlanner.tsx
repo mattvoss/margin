@@ -375,30 +375,29 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     return () => abortRef.current?.abort()
   }, [])
 
-  useEffect(() => {
+  const refreshMentionFiles = useCallback(async () => {
     if (!open) return
-    let cancelled = false
-    apiFetch(`${API_BASE}/api/workspace/files`, {
+    try {
+      const res = await apiFetch(`${API_BASE}/api/workspace/files`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(workspacePayload(workspace)),
-    })
-      .then((res) => (res.ok ? res.json() : []))
-      .then((data: unknown) => {
-        if (!cancelled && Array.isArray(data)) {
-          setAvailableFiles(
-            data.filter(
-              (file): file is ReferenceFile =>
-                typeof file?.name === 'string' && typeof file?.path === 'string',
-            ),
-          )
-        }
       })
-      .catch((err) => console.error('Failed to load planner mention files:', err))
-    return () => {
-      cancelled = true
+      const data: unknown = res.ok ? await res.json() : []
+      if (Array.isArray(data)) {
+        setAvailableFiles(data.filter(
+          (file): file is ReferenceFile =>
+            typeof file?.name === 'string' && typeof file?.path === 'string',
+        ))
+      }
+    } catch (err) {
+      console.error('Failed to load planner mention files:', err)
     }
   }, [open, workspace])
+
+  useEffect(() => {
+    queueMicrotask(() => { void refreshMentionFiles() })
+  }, [refreshMentionFiles])
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: 'end' })
@@ -1019,7 +1018,8 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
               value={input}
               onChange={(output) => { setComposerOutput(output); setInput(output.text) }}
               onSubmit={() => void handleSend()}
-              getMentionItems={(query) => mentionItems.filter((item) => `${item.id} ${item.label} ${item.kind === 'file' ? `${item.name} ${item.path}` : item.description ?? ''}`.toLowerCase().includes(query.toLowerCase()))}
+               getMentionItems={(query) => mentionItems.filter((item) => `${item.id} ${item.label} ${item.kind === 'file' ? `${item.name} ${item.path}` : item.description ?? ''}`.toLowerCase().includes(query.toLowerCase()))}
+              onFocus={() => { void refreshMentionFiles() }}
               onMentionSelected={(item) => {
                 if (item.kind !== 'action') return false
                 if (item.id === 'characters') setCharactersDialogOpen(true)

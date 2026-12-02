@@ -27,6 +27,7 @@ interface TiptapComposerProps {
   ariaLabel: string
   className?: string
   autoFocus?: boolean
+  onFocus?: () => void
 }
 
 export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerProps>(({ 
@@ -42,12 +43,19 @@ export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerPro
   ariaLabel,
   className = '',
   autoFocus = false,
+  onFocus,
 }, ref) => {
   const lastExternalValue = useRef(value)
+  const callbacks = useRef({ getMentionItems, onMentionSelected, onFocus })
+  callbacks.current = { getMentionItems, onMentionSelected, onFocus }
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ heading: false, blockquote: false, codeBlock: false, horizontalRule: false, bulletList: false, orderedList: false, listItem: false }),
-      createMentionExtension({ getItems: getMentionItems, emptyMessage: emptyMentionMessage, onSelect: onMentionSelected }),
+      createMentionExtension({
+        getItems: (query) => callbacks.current.getMentionItems(query),
+        emptyMessage: emptyMentionMessage,
+        onSelect: (item) => callbacks.current.onMentionSelected?.(item),
+      }),
       SelectionTag,
     ],
     content: initialContent ?? undefined,
@@ -76,6 +84,12 @@ export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerPro
         if (text == null) return false
         view.dispatch(view.state.tr.insertText(text))
         return true
+      },
+      handleDOMEvents: {
+        focus: () => {
+          callbacks.current.onFocus?.()
+          return false
+        },
       },
     },
     onUpdate: ({ editor: currentEditor }) => onChange(serializeComposerContent(currentEditor.getJSON())),
