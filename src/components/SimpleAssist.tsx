@@ -15,13 +15,12 @@ import { initialAssistRunState, reduceAssistStream } from '../lib/assist-stream'
 import { applyHarnessResult } from '../lib/applyHarnessResult'
 import { scheduleFileRefresh } from '../lib/refreshFiles'
 import { restorePromptMentions, type MentionTarget } from '../lib/promptMentions'
-import { filterMentionFiles, mentionTextFor, rankMentionCandidates, type ReferenceFile } from '../lib/fileMentions'
-import { parseMentionQuery } from '../lib/mentionQuery'
+import { rankMentionCandidates, type ReferenceFile } from '../lib/fileMentions'
 import { PLANNER_MENTION_SUBAGENTS } from '../lib/scenePlannerMentions'
-import { captureContentEditableSelection, moveCaretToEndOfTextNode, restoreContentEditableSelection } from '../lib/contentEditableSelection'
 import { workspacePayload } from '../lib/workspace'
-import { MentionPicker } from './MentionPicker'
-import { handleMentionPickerKeyDown, type MentionPickerOption } from '../lib/mentionPicker'
+import { TiptapComposer, type TiptapComposerHandle } from './Composer/TiptapComposer'
+import type { ComposerMention, ComposerOutput } from './Composer/types'
+import { promptSegmentsToTiptapContent } from './Composer/serialization'
 import {
   activePostProcessPreset,
   normalizePostProcessing,
@@ -219,177 +218,12 @@ function formatCharacterCount(length: number): string {
   return `${length.toLocaleString()} ch`
 }
 
-function appendChipText(
-  chip: HTMLElement,
-  label: string,
-  removeDataset: Record<string, string>,
-  ariaLabel?: string,
-) {
-  const glyphEl = document.createElement('span')
-  glyphEl.className = 'shrink-0 text-[var(--accent-brown)]'
-  glyphEl.textContent = '@'
-
-  const labelEl = document.createElement('span')
-  labelEl.className = 'truncate'
-  labelEl.textContent = label
-
-  const removeButton = document.createElement('button')
-  removeButton.className =
-    'ml-0.5 shrink-0 text-[var(--text-muted)] hover:text-[var(--text-heading)]'
-  removeButton.type = 'button'
-  removeButton.setAttribute('aria-label', ariaLabel ?? `Remove ${label}`)
-  removeButton.dataset.chipRemove = 'true'
-  removeButton.textContent = '×'
-  Object.entries(removeDataset).forEach(([key, value]) => {
-    removeButton.dataset[key] = value
-  })
-
-  chip.appendChild(glyphEl)
-  chip.appendChild(labelEl)
-  chip.appendChild(removeButton)
-}
-
-/** Build a removable `@file` chip identical to the ones the @ menu inserts. */
-function createFileChip(
-  file: { name: string; path: string },
-  mentionText?: string,
-): HTMLSpanElement {
-  const mention = mentionText ?? `@${file.name}`
-  const chip = document.createElement('span')
-  chip.contentEditable = 'false'
-  chip.className = PROMPT_CHIP_CLASS
-  chip.dataset.chip = 'true'
-  chip.dataset.path = file.path
-  chip.dataset.name = file.name
-  chip.dataset.mention = mention
-  appendChipText(
-    chip,
-    mention.replace(/^@/, '').replace(/\.md$/i, ''),
-    { path: file.path },
-    `Remove ${mention} reference`,
-  )
-  return chip
-}
-
-function createSubagentChip(id: string, label: string): HTMLSpanElement {
-  const chip = document.createElement('span')
-  chip.contentEditable = 'false'
-  chip.className = PROMPT_CHIP_CLASS
-  chip.dataset.chip = 'true'
-  chip.dataset.subagent = id
-  chip.dataset.name = label
-  chip.dataset.mention = `@${id}`
-  appendChipText(chip, `@${id}`, { role: 'subagent-remove' }, `Remove @${id} subagent target`)
-  return chip
-}
-
 /**
  * Restore prompt text with `@file` mentions rebuilt as chips. Mentions already
  * in the text keep their place; refs attached to the log are prepended when the
  * stored text doesn't contain them, so no reference is lost. Duplicate
  * basenames serialize as relative paths, matching the @ menu.
  */
-function buildPromptFragment(
-  text: string,
-  workspaceFiles: MentionTarget[],
-  attached: MentionTarget[],
-): DocumentFragment {
-  const fragment = document.createDocumentFragment()
-  for (const segment of restorePromptMentions(text, attached, workspaceFiles)) {
-    if (segment.type === 'text') {
-      fragment.appendChild(document.createTextNode(segment.value))
-    } else {
-      fragment.appendChild(
-        createFileChip(
-          segment.target,
-          mentionTextFor(segment.target, workspaceFiles),
-        ),
-      )
-    }
-  }
-  return fragment
-}
-
-function appendSelectionChipText(chip: HTMLElement, length: number) {
-  appendChipText(
-    chip,
-    formatCharacterCount(length),
-    { role: 'selection-remove' },
-    'Remove editor selection',
-  )
-}
-
-function getTextBeforeCaret(el: HTMLElement): string {
-  const sel = window.getSelection()
-  if (!sel || !sel.rangeCount) return ''
-  const range = sel.getRangeAt(0)
-  if (!el.contains(range.startContainer)) return ''
-
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      let parent = node.parentElement
-      while (parent && parent !== el) {
-        if (parent.contentEditable === 'false') return NodeFilter.FILTER_REJECT
-        parent = parent.parentElement
-      }
-      return NodeFilter.FILTER_ACCEPT
-    },
-  })
-
-  let result = ''
-  const endContainer = range.startContainer
-  const endOffset = range.startOffset
-
-  while (walker.nextNode()) {
-    const textNode = walker.currentNode as Text
-    if (textNode === endContainer) {
-      result += (textNode.textContent ?? '').slice(0, endOffset)
-      break
-    }
-    result += textNode.textContent ?? ''
-  }
-  return result
-}
-
-function getInputData(el: HTMLElement): {
-  text: string
-  refPaths: string[]
-  subagent: string | null
-  selection: { text: string; from: number; to: number } | null
-} {
-  const refPaths: string[] = []
-  const subagent = el.querySelector<HTMLElement>('[data-subagent]')?.dataset.subagent ?? null
-  el.querySelectorAll<HTMLElement>('[data-path]').forEach((chip) => {
-    refPaths.push(chip.dataset.path ?? '')
-  })
-
-  let selection: { text: string; from: number; to: number } | null = null
-  const selectionChip = el.querySelector<HTMLElement>('[data-role="selection"]')
-  if (selectionChip) {
-    selection = {
-      text: selectionChip.dataset.text ?? '',
-      from: Number(selectionChip.dataset.from ?? '0'),
-      to: Number(selectionChip.dataset.to ?? '0'),
-    }
-  }
-
-  const clone = el.cloneNode(true) as HTMLElement
-  clone.querySelectorAll<HTMLElement>('[data-chip]').forEach((chip) => {
-    if (chip.dataset.role === 'selection') {
-      const len = selection?.text.length || 0
-      const textNode = document.createTextNode(`@selection(${formatCharacterCount(len)})`)
-      chip.replaceWith(textNode)
-    } else if (chip.dataset.name) {
-      const mention = chip.dataset.mention || `@${chip.dataset.name}`
-      const textNode = document.createTextNode(mention)
-      chip.replaceWith(textNode)
-    } else {
-      chip.remove()
-    }
-  })
-  return { text: clone.textContent?.trim() ?? '', refPaths, subagent, selection }
-}
-
 export function SimpleAssist() {
   const {
     content, setContent, editor,
@@ -648,25 +482,10 @@ export function SimpleAssist() {
 
   const [workspaceMentionFiles, setWorkspaceMentionFiles] = useState<ReferenceFile[]>([])
 
-  const [showFileDropdown, setShowFileDropdown] = useState(false)
-  const [fileQuery, setFileQuery] = useState('')
-  const [highlightedIndex, setHighlightedIndex] = useState(0)
-  const inputRef = useRef<HTMLDivElement>(null)
-  const caretRestoreFrameRef = useRef<number | null>(null)
-  const dropdownRef = useRef<HTMLDivElement>(null)
+  const [composerOutput, setComposerOutput] = useState<ComposerOutput>({ text: '', refPaths: [], subagent: null, selection: null })
+  const inputRef = useRef<TiptapComposerHandle>(null)
   const abortRef = useRef<AbortController | null>(null)
   const wasAbortedRef = useRef(false)
-
-  const restoreComposerCaretAfterRender = useCallback((saved: ReturnType<typeof captureContentEditableSelection>) => {
-    if (caretRestoreFrameRef.current !== null) cancelAnimationFrame(caretRestoreFrameRef.current)
-    caretRestoreFrameRef.current = requestAnimationFrame(() => {
-      caretRestoreFrameRef.current = null
-      const input = inputRef.current
-      if (input && document.activeElement === input) {
-        restoreContentEditableSelection(input, saved)
-      }
-    })
-  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -678,20 +497,15 @@ export function SimpleAssist() {
       .then((res) => (res.ok ? res.json() : []))
       .then((data: unknown) => {
         if (!cancelled && Array.isArray(data)) {
-          const input = inputRef.current
-          const savedSelection = input && document.activeElement === input
-            ? captureContentEditableSelection(input)
-            : null
           setWorkspaceMentionFiles(data.filter(
             (file): file is ReferenceFile =>
               typeof file?.name === 'string' && typeof file?.path === 'string',
           ))
-          if (savedSelection) restoreComposerCaretAfterRender(savedSelection)
         }
       })
       .catch((error) => console.error('Failed to load mention files:', error))
     return () => { cancelled = true }
-  }, [settings?.linked_workspace_dir, showFileDropdown, restoreComposerCaretAfterRender])
+  }, [settings?.linked_workspace_dir])
 
   // Pre-fill the input box with a previous prompt so it can be edited and
   // re-sent. Every file the log tagged comes back as a chip: mentions already
@@ -699,8 +513,6 @@ export function SimpleAssist() {
   // prepended. Anything without a resolvable path stays plain text rather than
   // a chip that tags nothing. Any pending editor-selection chip is kept.
   const restorePromptToInput = (textToUse: string, attached: MentionTarget[]) => {
-    const el = inputRef.current
-    if (!el) return
     try {
       // Attached references win over workspace files: they preserve the exact
       // paths that were tagged when the prompt was sent.
@@ -709,31 +521,10 @@ export function SimpleAssist() {
         path: file.path,
       }))
 
-      const fragment = buildPromptFragment(
-        textToUse,
-        workspaceFiles,
-        attached,
-      )
-
-      // The editor selection is separate context, not prompt text — keep the
-      // pending chip instead of silently dropping it.
-      const selectionChip = el.querySelector<HTMLElement>('[data-role="selection"]')
-      if (selectionChip) fragment.prepend(selectionChip)
-
-      el.replaceChildren(fragment)
-      // Read the text back so chip mentions serialize exactly as typing would.
-      setInstructionText(getInputData(el).text)
-      setShowFileDropdown(false)
-
-      const range = document.createRange()
-      range.selectNodeContents(el)
-      range.collapse(false)
-      const sel = window.getSelection()
-      if (sel) {
-        sel.removeAllRanges()
-        sel.addRange(range)
-      }
-      el.focus()
+      const segments = restorePromptMentions(textToUse, attached, workspaceFiles)
+      inputRef.current?.setContent(promptSegmentsToTiptapContent(segments))
+      inputRef.current?.focus()
+      setInstructionText(textToUse)
     } catch (err) {
       console.error('Failed to copy prompt to input:', err)
       toast.error('Could not copy prompt to input.')
@@ -823,7 +614,6 @@ export function SimpleAssist() {
     setActiveToolRows([])
     setActiveHarness('none')
     setShowHistoryDropdown(false)
-    setShowFileDropdown(false)
   }
 
   const fetchLogs = async () => {
@@ -1030,22 +820,6 @@ export function SimpleAssist() {
     useCharactersStore.getState().resetForWorkspace()
   }, [linkedWorkspaceDir])
 
-  // Close file-mention dropdown on click outside (harness menu is a
-  // DropdownMenu and manages its own dismissal)
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setShowFileDropdown(false)
-      }
-    }
-    if (showFileDropdown) {
-      document.addEventListener('mousedown', handleClickOutside)
-    }
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [showFileDropdown])
-
-
-
   const mentionFiles = (() => {
     const files = new Map<string, ReferenceFile>()
     for (const file of [...workspaceMentionFiles, ...openedFiles]) {
@@ -1054,130 +828,18 @@ export function SimpleAssist() {
     }
     return [...files.values()]
   })()
-  const filteredFiles = filterMentionFiles(mentionFiles, fileQuery)
-  const filteredSubagents = rankMentionCandidates(
-    PLANNER_MENTION_SUBAGENTS,
-    fileQuery,
-    (agent) => [agent.id, agent.label, agent.description],
-  )
-  const mentionOptionCount = filteredSubagents.length + filteredFiles.length
-  const mentionPickerOptions: MentionPickerOption<
-    | { kind: 'subagent'; agent: (typeof filteredSubagents)[number] }
-    | { kind: 'file'; file: ReferenceFile }
-  >[] = [
-    ...filteredSubagents.map((agent) => ({
-      key: `subagent:${agent.id}`,
-      primary: `@${agent.id}`,
-      secondary: agent.label,
-      value: { kind: 'subagent' as const, agent },
+  const mentionItems: ComposerMention[] = [
+    ...rankMentionCandidates(PLANNER_MENTION_SUBAGENTS, '', (agent) => [agent.id, agent.label, agent.description]).map((agent) => ({
+      kind: 'subagent' as const, id: agent.id, label: agent.label, description: agent.description,
     })),
-    ...filteredFiles.map((file) => ({
-      key: `file:${file.path}`,
-      primary: file.name,
-      secondary: file.path,
-      value: { kind: 'file' as const, file },
-    })),
+    ...mentionFiles.map((file) => ({ kind: 'file' as const, id: file.path, label: file.name, name: file.name, path: file.path })),
   ]
 
   const setComposerText = (text: string) => {
     setInstructionText(text)
-    if (inputRef.current) inputRef.current.textContent = text
-    setShowFileDropdown(false)
+    inputRef.current?.setContent({ type: 'doc', content: [{ type: 'paragraph', content: text ? [{ type: 'text', text }] : undefined }] })
   }
 
-
-  const handleInput = useCallback(() => {
-    const el = inputRef.current
-    if (!el) return
-
-    const savedSelection = captureContentEditableSelection(el)
-    const textBefore = getTextBeforeCaret(el)
-    const { text, selection: domSelection } = getInputData(el)
-    setInstructionText(text)
-
-    if (!domSelection && pendingEditSelection) {
-      setPendingEditSelection(null)
-    }
-
-    const parsed = parseMentionQuery(textBefore)
-    if (!parsed) {
-      setShowFileDropdown(false)
-      if (savedSelection) restoreComposerCaretAfterRender(savedSelection)
-      return
-    }
-
-    setFileQuery(parsed.query)
-    setHighlightedIndex((index) => Math.min(index, Math.max(mentionOptionCount - 1, 0)))
-    setShowFileDropdown(true)
-    if (savedSelection) restoreComposerCaretAfterRender(savedSelection)
-  }, [mentionOptionCount, pendingEditSelection, restoreComposerCaretAfterRender, setPendingEditSelection])
-
-  const handleSelectFile = (file: ReferenceFile) => {
-    const div = inputRef.current
-    const sel = window.getSelection()
-    if (!sel || !sel.rangeCount || !div) return
-
-    const range = sel.getRangeAt(0)
-    const textNode = range.startContainer
-    if (textNode.nodeType !== Node.TEXT_NODE || !div.contains(textNode)) return
-
-    const text = textNode.textContent ?? ''
-    const caretOffset = range.startOffset
-    const parsed = parseMentionQuery(text.slice(0, caretOffset))
-    if (!parsed) return
-
-    const atIndex = parsed.atIndex
-    const mentionEnd = caretOffset
-
-    range.setStart(textNode, atIndex)
-    range.setEnd(textNode, mentionEnd)
-    range.deleteContents()
-
-    const mention = mentionTextFor(
-      file,
-      mentionFiles,
-    )
-    const chip = createFileChip(file, mention)
-
-    const isEditorContent = file.name === 'editorcontent.ts'
-    const zwsp = document.createTextNode(isEditorContent ? '\u200B ' : '\u200B')
-    const fragment = document.createDocumentFragment()
-    fragment.appendChild(chip)
-    fragment.appendChild(zwsp)
-    range.insertNode(fragment)
-    setShowFileDropdown(false)
-
-    setTimeout(() => {
-      div.focus()
-      moveCaretToEndOfTextNode(zwsp)
-    }, 0)
-  }
-
-  const handleSelectSubagent = (agent: { id: string; label: string }) => {
-    const div = inputRef.current
-    const sel = window.getSelection()
-    if (!sel || !sel.rangeCount || !div) return
-    const range = sel.getRangeAt(0)
-    const textNode = range.startContainer
-    if (textNode.nodeType !== Node.TEXT_NODE || !div.contains(textNode)) return
-    const caretOffset = range.startOffset
-    const parsed = parseMentionQuery((textNode.textContent ?? '').slice(0, caretOffset))
-    if (!parsed) return
-    range.setStart(textNode, parsed.atIndex)
-    range.setEnd(textNode, caretOffset)
-    range.deleteContents()
-    const chip = createSubagentChip(agent.id, agent.label)
-    const spacer = document.createTextNode('\u200B ')
-    const fragment = document.createDocumentFragment()
-    fragment.append(chip, spacer)
-    range.insertNode(fragment)
-    setShowFileDropdown(false)
-    requestAnimationFrame(() => {
-      div.focus()
-      moveCaretToEndOfTextNode(spacer)
-      handleInput()
-    })
-  }
 
   const handleEdit = async (
     clarificationAnswers: Record<string, string> = writeAnswers,
@@ -1185,11 +847,9 @@ export function SimpleAssist() {
   ) => {
     const activeEditor = useEditorStore.getState().editor || editor
     if (!activeEditor || activeEditor.isDestroyed || !activeEditor.view || !activeEditor.state) return
-    const inputEl = inputRef.current!
-    const inputData = getInputData(inputEl)
-    const currentInstruction = retry?.message ?? inputData.text
-    const refPaths = retry?.refPaths ?? inputData.refPaths
-    const domSelection = retry ? retry.selection : inputData.selection
+    const currentInstruction = retry?.message ?? composerOutput.text
+    const refPaths = retry?.refPaths ?? composerOutput.refPaths
+    const domSelection = retry ? retry.selection : composerOutput.selection
     if (!currentInstruction) return
 
     const selectionInfo = domSelection
@@ -1226,10 +886,8 @@ export function SimpleAssist() {
       model: settings?.active_endpoint ? settings.endpoints[settings.active_endpoint]?.model : undefined,
     })
 
-    if (inputRef.current) {
-      inputRef.current.textContent = ''
-      setInstructionText('')
-    }
+    inputRef.current?.clear()
+    setInstructionText('')
 
     wasAbortedRef.current = false
     abortRef.current?.abort()
@@ -1254,7 +912,7 @@ export function SimpleAssist() {
         endpoint_id: settings?.active_endpoint ?? null,
         session_id: activeSessionId,
         ref_files: currentRefFiles.map(f => ({ name: f.name, path: f.path })),
-        subagent: inputData.subagent,
+        subagent: composerOutput.subagent,
         available_files: openedFiles.map(f => ({ name: f.name, path: f.path })),
         active_filename: activeFilename,
         ...(mode === 'write' ? { write_answers: Object.keys(clarificationAnswers).length ? clarificationAnswers : null } : {}),
@@ -1591,11 +1249,9 @@ export function SimpleAssist() {
     retry?: AssistQuestionnaireRequest,
   ) => {
     if (!editor) return
-    const inputEl = inputRef.current!
-    const inputData = getInputData(inputEl)
-    const currentInstruction = retry?.message ?? inputData.text
-    const refPaths = retry?.refPaths ?? inputData.refPaths
-    const domSelection = retry ? retry.selection : inputData.selection
+    const currentInstruction = retry?.message ?? composerOutput.text
+    const refPaths = retry?.refPaths ?? composerOutput.refPaths
+    const domSelection = retry ? retry.selection : composerOutput.selection
     if (!currentInstruction) return
 
     const selectionInfo = domSelection
@@ -1620,10 +1276,8 @@ export function SimpleAssist() {
     harnessBaseRef.current = useEditorStore.getState().content
     setActiveHarness(harness)
 
-    if (inputRef.current) {
-      inputRef.current.textContent = ''
-      setInstructionText('')
-    }
+    inputRef.current?.clear()
+    setInstructionText('')
 
     wasAbortedRef.current = false
     abortRef.current?.abort()
@@ -1800,123 +1454,10 @@ export function SimpleAssist() {
     }
   }
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Backspace' && !inputRef.current?.textContent?.trim() && pendingEditSelection) {
-      e.preventDefault()
-      setPendingEditSelection(null)
-      return
-    }
-    const selectMention = (selected: (typeof mentionPickerOptions)[number]['value']) => {
-      if (selected.kind === 'subagent') handleSelectSubagent(selected.agent)
-      else handleSelectFile(selected.file)
-    }
-    if (handleMentionPickerKeyDown(e, showFileDropdown, mentionPickerOptions, highlightedIndex, setHighlightedIndex, selectMention)) return
-    if (e.key === 'Escape' && showFileDropdown) {
-      e.preventDefault()
-      setShowFileDropdown(false)
-      return
-    }
-    if (e.key === 'Enter') {
-      e.preventDefault()
-      if (e.shiftKey) {
-        document.execCommand('insertText', false, '\n')
-      } else {
-        if (instructionText && !isWorking) {
-          if (mode === 'chat') {
-            handleChat()
-          } else {
-            handleEdit()
-          }
-        }
-      }
-    }
-  }
-
-  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    const text = e.clipboardData.getData('text/plain')
-    document.execCommand('insertText', false, text)
-  }
-
-  const handleContentMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    const target = e.target as HTMLElement
-    if (target.closest('[data-chip-remove]')) {
-      e.preventDefault()
-      const chip = target.closest('[data-chip]') as HTMLElement
-      if (chip) {
-        const isSelection = chip.dataset.role === 'selection'
-        chip.remove()
-        if (isSelection) {
-          setPendingEditSelection(null)
-        }
-        handleInput()
-      }
-    }
-  }
-
-  // Handle sync of pendingEditSelection into inline tag chips and autofocus
   useEffect(() => {
-    const div = inputRef.current
-    if (!div) return
-
-    if (pendingEditSelection) {
-      // Find and remove any existing selection chip first to avoid duplicates
-      const existingSelectionChip = div.querySelector('[data-role="selection"]')
-      if (existingSelectionChip) {
-        existingSelectionChip.remove()
-      }
-
-      // Create the new selection tag/chip
-      const chip = document.createElement('span')
-      chip.contentEditable = 'false'
-      chip.className = PROMPT_CHIP_SELECTION_CLASS
-      chip.dataset.chip = 'true'
-      chip.dataset.role = 'selection'
-      chip.dataset.from = String(pendingEditSelection.from)
-      chip.dataset.to = String(pendingEditSelection.to)
-      chip.dataset.text = pendingEditSelection.text
-
-      const len = pendingEditSelection.text.length
-      appendSelectionChipText(chip, len)
-
-      // Insert it at current selection/caret of input, or at the end if not inside
-      const sel = window.getSelection()
-      let range: Range | null = null
-      if (sel && sel.rangeCount > 0) {
-        const potentialRange = sel.getRangeAt(0)
-        if (div.contains(potentialRange.startContainer)) {
-          range = potentialRange
-        }
-      }
-
-      if (!range) {
-        range = document.createRange()
-        range.selectNodeContents(div)
-        range.collapse(false)
-      }
-
-      // Add a space after the selection tag.
-      const zwsp = document.createTextNode('\u200B ')
-      const fragment = document.createDocumentFragment()
-      fragment.appendChild(chip)
-      fragment.appendChild(zwsp)
-      range.insertNode(fragment)
-
-      // Focus and move caret after the space
-      setTimeout(() => {
-        div.focus()
-        moveCaretToEndOfTextNode(zwsp)
-        handleInput()
-      }, 0)
-    } else {
-      // When pendingEditSelection is null, clean up the selection chip if it exists in DOM
-      const existingSelectionChip = div.querySelector('[data-role="selection"]')
-      if (existingSelectionChip) {
-        existingSelectionChip.remove()
-        handleInput()
-      }
-    }
-  }, [pendingEditSelection, handleInput, setPendingEditSelection])
+    if (!pendingEditSelection || composerOutput.selection?.from === pendingEditSelection.from) return
+    inputRef.current?.insertSelection(pendingEditSelection)
+  }, [pendingEditSelection, composerOutput.selection])
 
   const hasHistory = filteredLogs.length > 0 || isWorking || assistRun.stageOrder.length > 0 || !!streamingChatText || !!errorText || !!noticeText
 
@@ -1932,33 +1473,15 @@ export function SimpleAssist() {
     return (
       <>
         <InputGroup>
-          {showFileDropdown && (
-            <MentionPicker
-              testId="assist-mention-picker"
-              containerRef={dropdownRef}
-              options={mentionPickerOptions}
-              highlightedIndex={highlightedIndex}
-              onHighlight={setHighlightedIndex}
-              onSelect={(selected) => {
-                if (selected.kind === 'subagent') handleSelectSubagent(selected.agent)
-                else handleSelectFile(selected.file)
-              }}
-              emptyMessage="No matching workspace files or subagents"
-            />
-          )}
-          <div
+          <TiptapComposer
             ref={inputRef}
-            contentEditable
-            role="textbox"
-            aria-multiline="true"
-            suppressContentEditableWarning
-            onInput={handleInput}
-            onKeyDown={handleKeyDown}
-            onPaste={handlePaste}
-            onMouseDown={handleContentMouseDown}
-             data-placeholder={mode === 'chat' ? 'Ask a question…' : mode === 'write' ? 'Describe what to write…' : 'Describe changes…'}
-             aria-label={mode === 'chat' ? 'AI assistant message' : mode === 'write' ? 'Writing instruction' : 'Edit instruction'}
-            className="min-h-[52px] max-h-[180px] w-full flex-1 self-stretch overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-3 py-2 text-left text-[12px] leading-relaxed text-[var(--text)] outline-none empty:before:pointer-events-none empty:before:text-[var(--text-muted)] empty:before:content-[attr(data-placeholder)]"
+            value={instructionText}
+            onChange={(output) => { setComposerOutput(output); setInstructionText(output.text) }}
+            onSubmit={() => { if (instructionText && !isWorking) void (mode === 'chat' ? handleChat() : handleEdit()) }}
+            getMentionItems={(query) => mentionItems.filter((item) => `${item.id} ${item.label} ${item.kind === 'file' ? `${item.name} ${item.path}` : item.description ?? ''}`.toLowerCase().includes(query.toLowerCase()))}
+            emptyMentionMessage="No matching workspace files or subagents"
+            placeholder={mode === 'chat' ? 'Ask a question…' : mode === 'write' ? 'Describe what to write…' : 'Describe changes…'}
+            ariaLabel={mode === 'chat' ? 'AI assistant message' : mode === 'write' ? 'Writing instruction' : 'Edit instruction'}
           />
           <InputGroupAddon align="block-end">
             <DropdownMenu open={showHarnessDropdown} onOpenChange={setShowHarnessDropdown}>

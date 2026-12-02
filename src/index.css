@@ -737,31 +737,33 @@
   opacity: 1;
 }
 
-.contenteditable-input {
-  word-wrap: break-word;
-  overflow-wrap: break-word;
-  white-space: pre-wrap;
-  outline: none;
-  -webkit-user-modify: read-write;
-}
-
-.contenteditable-input:empty:before {
-  content: attr(data-placeholder);
-  color: var(--text-muted);
-  pointer-events: none;
-  cursor: text;
-}
-
-.contenteditable-input:empty:focus:before {
-  content: attr(data-placeholder);
-}
-
-.contenteditable-input [contenteditable="false"] {
-  cursor: default;
-}
-
 html {
   background-color: var(--bg-editor);
+}
+
+.composer-mention,
+.composer-selection-tag {
+  display: inline-flex;
+  max-width: 240px;
+  align-items: center;
+  gap: 0.25rem;
+  margin-inline: 0.125rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9999px;
+  padding: 0.125rem 0.5rem;
+  vertical-align: middle;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-heading);
+  background: var(--bg-hover);
+  user-select: none;
+}
+
+.composer-selection-tag {
+  border-color: var(--assist-pill-selection-border);
+  color: var(--assist-pill-selection-text);
+  background: var(--assist-pill-selection-bg);
 }
 
 body {
