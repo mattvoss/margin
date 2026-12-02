@@ -1,7 +1,4 @@
 import {
-  type ClipboardEvent,
-  type KeyboardEvent,
-  type MouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -35,13 +32,10 @@ import { initialAssistRunState, reduceAssistStream } from '../lib/assist-stream'
 import {
   buildMentionAliases,
   findMentionRanges,
-  mentionTextFor,
   type ReferenceFile,
 } from '../lib/fileMentions'
-import { parseMentionQuery } from '../lib/mentionQuery'
 import {
   plannerMentionOptions,
-  type PlannerMentionOption,
 } from '../lib/scenePlannerMentions'
 import { AssistMarkdown } from './AssistMarkdown'
 import { AgentQuestionnaire, type AgentQuestion } from './AgentQuestionnaire'
@@ -78,8 +72,8 @@ import { Context, ContextLabel, ContextValue } from '@/components/ui/context'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
 import { Progress } from '@/components/ui/progress'
 import { CurrentStateButton } from './CurrentStateButton'
-import { MentionPicker } from './MentionPicker'
-import { handleMentionPickerKeyDown, type MentionPickerOption } from '../lib/mentionPicker'
+import { TiptapComposer, type TiptapComposerHandle } from './Composer/TiptapComposer'
+import type { ComposerMention, ComposerOutput } from './Composer/types'
 import { workspacePayload } from '../lib/workspace'
 
 interface PlannerHarness {
@@ -239,68 +233,6 @@ function cursorParagraph(): string {
   return paragraph
 }
 
-function plannerInputData(element: HTMLElement | null): { text: string; refs: ReferenceFile[]; subagent: string | null } {
-  if (!element) return { text: '', refs: [], subagent: null }
-  const refs: ReferenceFile[] = []
-  let subagent: string | null = null
-  const clone = element.cloneNode(true) as HTMLElement
-  clone.querySelectorAll<HTMLElement>('[data-planner-mention]').forEach((chip) => {
-    const path = chip.dataset.path ?? ''
-    const name = chip.dataset.name ?? ''
-    if (path && name) refs.push({ path, name })
-    if (!subagent && chip.dataset.subagent) subagent = chip.dataset.subagent
-    chip.replaceWith(document.createTextNode(chip.dataset.mention ?? `@${name}`))
-  })
-  return { text: (clone.innerText ?? clone.textContent ?? '').trim(), refs, subagent }
-}
-
-function plannerTextBeforeCaret(element: HTMLElement): string {
-  const selection = window.getSelection()
-  if (!selection?.rangeCount) return ''
-  const caret = selection.getRangeAt(0)
-  if (!element.contains(caret.startContainer)) return ''
-  const range = document.createRange()
-  range.selectNodeContents(element)
-  range.setEnd(caret.startContainer, caret.startOffset)
-  const clone = document.createElement('div')
-  clone.appendChild(range.cloneContents())
-  clone.querySelectorAll<HTMLElement>('[data-planner-mention]').forEach((chip) => {
-    chip.replaceWith(document.createTextNode(chip.dataset.mention ?? ''))
-  })
-  return clone.innerText ?? clone.textContent ?? ''
-}
-
-function createPlannerMentionChip(option: Extract<PlannerMentionOption, { kind: 'file' | 'subagent' }>, mention: string): HTMLSpanElement {
-  const chip = document.createElement('span')
-  chip.contentEditable = 'false'
-  chip.dataset.plannerMention = 'true'
-  if (option.kind === 'file') {
-    chip.dataset.path = option.path
-    chip.dataset.name = option.name
-  } else {
-    chip.dataset.subagent = option.id
-    chip.dataset.name = option.label
-  }
-  chip.dataset.mention = mention
-  chip.className =
-    'mx-0.5 inline-flex max-w-[240px] items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-hover)] px-2 py-0.5 align-middle leading-none text-[10px] font-medium text-[var(--text-heading)]'
-
-  const icon = document.createElement('span')
-  icon.className = 'shrink-0 text-[var(--accent-brown)]'
-  icon.textContent = '@'
-  const label = document.createElement('span')
-  label.className = 'truncate'
-  label.textContent = mention.slice(1).replace(/\.md$/i, '')
-  const remove = document.createElement('button')
-  remove.type = 'button'
-  remove.dataset.plannerMentionRemove = 'true'
-  remove.setAttribute('aria-label', `Remove ${mention} reference`)
-  remove.className = 'ml-0.5 shrink-0 text-[var(--text-muted)] hover:text-[var(--text-heading)]'
-  remove.textContent = '×'
-  chip.append(icon, label, remove)
-  return chip
-}
-
 function renderPlannerMentions(text: string, files: ReferenceFile[]): ReactNode {
   const mentions = findMentionRanges(text, buildMentionAliases(files))
   if (mentions.length === 0) return text
@@ -348,9 +280,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
   const [replyAgent, setReplyAgent] = useState<'planner' | 'drafter'>('planner')
   const [input, setInput] = useState('')
   const [availableFiles, setAvailableFiles] = useState<ReferenceFile[]>([])
-  const [mentionOpen, setMentionOpen] = useState(false)
-  const [mentionQuery, setMentionQuery] = useState('')
-  const [highlightedMention, setHighlightedMention] = useState(0)
+  const [composerOutput, setComposerOutput] = useState<ComposerOutput>({ text: '', refPaths: [], subagent: null, selection: null })
   const [isStreaming, setIsStreaming] = useState(false)
   const [isRestoring, setIsRestoring] = useState(false)
   const [streamingText, setStreamingText] = useState('')
@@ -368,7 +298,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
 
   const abortRef = useRef<AbortController | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<TiptapComposerHandle>(null)
   const runIdRef = useRef(0)
   const restoreSessionRef = useRef<string | null>(null)
 
@@ -385,27 +315,12 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     }
     return [...files.values()]
   }, [availableFiles, openedFiles])
-  const mentionOptions = useMemo(
-    () => plannerMentionOptions(mentionFiles, mentionQuery, null),
-    [mentionFiles, mentionQuery],
-  )
-  const mentionPickerOptions = useMemo<MentionPickerOption<PlannerMentionOption>[]>(
-    () => mentionOptions.map((option) => ({
-      key: option.kind === 'file' ? `file:${option.path}` : `${option.kind}:${option.id}`,
-      primary: option.kind === 'file'
-        ? option.name
-        : option.kind === 'subagent'
-          ? `@${option.id}`
-          : option.label,
-      secondary: option.kind === 'file'
-        ? option.path
-        : option.kind === 'subagent'
-          ? option.label
-          : option.description,
-      value: option,
-    })),
-    [mentionOptions],
-  )
+  const mentionItems = useMemo<ComposerMention[]>(() => plannerMentionOptions(mentionFiles, '', null).map((option) =>
+    option.kind === 'file'
+      ? { kind: 'file', id: option.path, label: option.name, name: option.name, path: option.path }
+      : option.kind === 'subagent'
+        ? { kind: 'subagent', id: option.id, label: option.label, description: option.description }
+        : { kind: 'action', id: option.id, label: option.label, description: option.description, prompt: option.prompt }), [mentionFiles])
 
   const resolvedChoice = useMemo(
     () =>
@@ -577,8 +492,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     setInput('')
     setLastPromptTokens(0)
     setLastCompletionTokens(0)
-    inputRef.current?.replaceChildren()
-    setMentionOpen(false)
+    composerRef.current?.clear()
     setError('')
     setIsStreaming(false)
     setStreamingText('')
@@ -610,8 +524,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     // Follow-up guidance after a completed draft returns to the planner for
     // workflow triage. Only the explicit approval button starts drafting.
     const isDrafting = isDraftHandoff
-    const composer = plannerInputData(inputRef.current)
-    const text = retryMessage ?? (isDraftHandoff ? 'Draft this scene from the approved plan.' : composer.text)
+    const text = retryMessage ?? (isDraftHandoff ? 'Draft this scene from the approved plan.' : composerOutput.text)
     if (!text || isStreaming) return
     if (!isDrafting && !resolvedChoice) {
       toast.error('Add an endpoint in Settings → Endpoints, or install an agent harness.')
@@ -631,8 +544,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     setMessages((prev) => [...prev, userMessage])
     if (!isDraftHandoff) {
       setInput('')
-      inputRef.current?.replaceChildren()
-      setMentionOpen(false)
+      composerRef.current?.clear()
     }
     setError('')
     setStreamingText('')
@@ -694,8 +606,8 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
             ? resolvedChoice.id
             : null,
         draft_plan: approvedPlan?.content ?? null,
-        ref_files: isDraftHandoff ? [] : composer.refs,
-        subagent: isDraftHandoff ? null : composer.subagent,
+        ref_files: isDraftHandoff ? [] : composerOutput.refPaths.map((path) => mentionFiles.find((file) => file.path === path)).filter((file): file is ReferenceFile => !!file),
+        subagent: isDraftHandoff ? null : composerOutput.subagent,
         available_files: mentionFiles,
         active_filename: activeFilename,
         active_file_path: state.currentFilePath,
@@ -852,137 +764,9 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     editor.chain().focus().insertContent(message.content).run()
   }
 
-  const handleMentionSelect = (option: PlannerMentionOption) => {
-    if (option.kind === 'action') {
-      setMentionOpen(false)
-      if (option.id === 'characters') {
-        setCharactersDialogOpen(true)
-        return
-      }
-      if (option.id === 'draft-scene') setReplyAgent('drafter')
-      if (option.prompt) setComposerText(option.prompt)
-      return
-    }
-    if (option.kind === 'subagent') {
-      const editor = inputRef.current
-      const selection = window.getSelection()
-      if (!editor || !selection?.rangeCount) return
-      const range = selection.getRangeAt(0)
-      if (range.startContainer.nodeType !== Node.TEXT_NODE) return
-      const textNode = range.startContainer as Text
-      const before = plannerTextBeforeCaret(editor)
-      const parsed = parseMentionQuery(before)
-      if (!parsed) return
-      const start = range.startOffset - parsed.query.length - 1
-      if (start < 0) return
-      range.setStart(textNode, start)
-      range.deleteContents()
-      const mention = `@${option.id}`
-      const chip = createPlannerMentionChip(option, mention)
-      const spacer = document.createTextNode('\u200B ')
-      const fragment = document.createDocumentFragment()
-      fragment.append(chip, spacer)
-      range.insertNode(fragment)
-      setMentionOpen(false)
-      requestAnimationFrame(() => {
-        const after = document.createRange()
-        after.setStartAfter(spacer)
-        after.collapse(true)
-        selection.removeAllRanges()
-        selection.addRange(after)
-        editor.focus()
-        syncComposerInput()
-      })
-      return
-    }
-    const editor = inputRef.current
-    const selection = window.getSelection()
-    if (!editor || !selection?.rangeCount) return
-    const range = selection.getRangeAt(0)
-    if (range.startContainer.nodeType !== Node.TEXT_NODE) return
-    const textNode = range.startContainer as Text
-    const before = plannerTextBeforeCaret(editor)
-    const parsed = parseMentionQuery(before)
-    if (!parsed) return
-
-    const mention = mentionTextFor(option, mentionFiles)
-    const start = range.startOffset - parsed.query.length - 1
-    if (start < 0) return
-    range.setStart(textNode, start)
-    range.deleteContents()
-    const chip = createPlannerMentionChip(option, mention)
-    const spacer = document.createTextNode('\u200B ')
-    const fragment = document.createDocumentFragment()
-    fragment.append(chip, spacer)
-    range.insertNode(fragment)
-    setMentionOpen(false)
-    requestAnimationFrame(() => {
-      const after = document.createRange()
-      after.setStartAfter(spacer)
-      after.collapse(true)
-      selection.removeAllRanges()
-      selection.addRange(after)
-      editor.focus()
-      syncComposerInput()
-    })
-  }
-
-  const syncComposerInput = () => {
-    setInput(plannerInputData(inputRef.current).text)
-  }
-
-  const handleComposerInput = () => {
-    const editor = inputRef.current
-    if (!editor) return
-    const { text } = plannerInputData(editor)
-    setInput(text)
-    const parsed = parseMentionQuery(plannerTextBeforeCaret(editor))
-    if (!parsed) {
-      setMentionOpen(false)
-      return
-    }
-    setMentionQuery(parsed.query)
-    setHighlightedMention((index) => Math.min(index, Math.max(mentionOptions.length - 1, 0)))
-    setMentionOpen(true)
-  }
-
   const setComposerText = (text: string) => {
     setInput(text)
-    if (inputRef.current) inputRef.current.textContent = text
-    setMentionOpen(false)
-  }
-
-  const handleComposerClick = (event: MouseEvent<HTMLDivElement>) => {
-    const remove = (event.target as HTMLElement).closest('[data-planner-mention-remove]')
-    if (!remove) return
-    event.preventDefault()
-    remove.closest('[data-planner-mention]')?.remove()
-    syncComposerInput()
-  }
-
-  const handleComposerMouseDown = (event: MouseEvent<HTMLDivElement>) => {
-    if ((event.target as HTMLElement).closest('[data-planner-mention-remove]')) {
-      event.preventDefault()
-    }
-  }
-
-  const handleComposerPaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    event.preventDefault()
-    document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
-    handleComposerInput()
-  }
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (handleMentionPickerKeyDown(event, mentionOpen, mentionPickerOptions, highlightedMention, setHighlightedMention, handleMentionSelect)) return
-    if (event.key === 'Escape' && mentionOpen) {
-      event.preventDefault()
-      setMentionOpen(false)
-      return
-    }
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault()
-      void handleSend()
-    }
+    composerRef.current?.setContent({ type: 'doc', content: [{ type: 'paragraph', content: text ? [{ type: 'text', text }] : undefined }] })
   }
 
   const hasThread = messages.length > 0 || isStreaming || isRestoring
@@ -1230,30 +1014,22 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
 
         <div className="shrink-0 border-t border-[var(--border-subtle)] p-3">
           <InputGroup>
-            {mentionOpen && (
-              <MentionPicker
-                testId="scene-mention-picker"
-                options={mentionPickerOptions}
-                highlightedIndex={highlightedMention}
-                onHighlight={setHighlightedMention}
-                onSelect={handleMentionSelect}
-                emptyMessage="No matching files or actions"
-              />
-            )}
-            <div
-              ref={inputRef}
-              contentEditable
-              role="textbox"
-              aria-multiline="true"
-              suppressContentEditableWarning
-              onInput={handleComposerInput}
-              onKeyDown={handleKeyDown}
-              onClick={handleComposerClick}
-              onMouseDown={handleComposerMouseDown}
-              onPaste={handleComposerPaste}
-              data-placeholder={replyAgent === 'drafter' ? 'Continue drafting…' : 'Plan the next scene…'}
-              aria-label={replyAgent === 'drafter' ? 'Drafting agent message' : 'Planner message'}
-              className="min-h-[52px] max-h-[180px] w-full flex-1 self-stretch overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-3 py-2 text-left text-[12px] leading-relaxed text-[var(--text)] outline-none empty:before:pointer-events-none empty:before:text-[var(--text-muted)] empty:before:content-[attr(data-placeholder)]"
+            <TiptapComposer
+              ref={composerRef}
+              value={input}
+              onChange={(output) => { setComposerOutput(output); setInput(output.text) }}
+              onSubmit={() => void handleSend()}
+              getMentionItems={(query) => mentionItems.filter((item) => `${item.id} ${item.label} ${item.kind === 'file' ? `${item.name} ${item.path}` : item.description ?? ''}`.toLowerCase().includes(query.toLowerCase()))}
+              onMentionSelected={(item) => {
+                if (item.kind !== 'action') return false
+                if (item.id === 'characters') setCharactersDialogOpen(true)
+                if (item.id === 'draft-scene') setReplyAgent('drafter')
+                if (item.prompt) setComposerText(item.prompt)
+                return true
+              }}
+              emptyMentionMessage="No matching files or actions"
+              placeholder={replyAgent === 'drafter' ? 'Continue drafting…' : 'Plan the next scene…'}
+              ariaLabel={replyAgent === 'drafter' ? 'Drafting agent message' : 'Planner message'}
             />
             <InputGroupAddon align="block-end">
               <DropdownMenu>

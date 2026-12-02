@@ -11,12 +11,14 @@ export type ComposerMention =
       id: string
       label: string
       description?: string
+      prompt?: string
     }
   | {
       kind: 'action'
       id: string
       label: string
       description?: string
+      prompt?: string
     }
 
 export interface ComposerSelection {
