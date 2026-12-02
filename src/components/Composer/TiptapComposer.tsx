@@ -58,7 +58,7 @@ export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerPro
         'aria-multiline': 'true',
         'aria-label': ariaLabel,
         'data-placeholder': placeholder,
-        class: `min-h-[52px] max-h-[180px] w-full flex-1 self-stretch overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-3 py-2 text-left text-[12px] leading-relaxed text-[var(--text)] outline-none empty:before:pointer-events-none empty:before:text-[var(--text-muted)] empty:before:content-[attr(data-placeholder)] ${className}`,
+        class: `block min-h-[52px] max-h-[180px] w-full flex-1 self-stretch overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-3 py-2 text-left text-[12px] leading-relaxed text-[var(--text)] outline-none empty:before:pointer-events-none empty:before:text-[var(--text-muted)] empty:before:content-[attr(data-placeholder)] ${className}`,
       },
       handleKeyDown: (_view, event) => {
         if (event.key === 'Escape') {
@@ -94,7 +94,7 @@ export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerPro
     insertSelection: (selection) => editor?.commands.insertContent({ type: 'selectionTag', attrs: selection }),
   }), [editor])
 
-  return <EditorContent editor={editor} />
+  return <EditorContent editor={editor} className="min-w-0 w-full flex-1 self-stretch" />
 })
 
 TiptapComposer.displayName = 'TiptapComposer'
