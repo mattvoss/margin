@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   captureContentEditableSelection,
+  moveCaretToEndOfTextNode,
   restoreContentEditableSelection,
 } from './contentEditableSelection'
 
@@ -31,5 +32,21 @@ describe('contenteditable selection helpers', () => {
     const saved = captureContentEditableSelection(root)
     root.replaceChildren(document.createTextNode('@new'))
     expect(() => restoreContentEditableSelection(root, saved)).not.toThrow()
+  })
+
+  it('places the caret inside the spacer text node after a chip', () => {
+    const root = document.createElement('div')
+    const chip = document.createElement('span')
+    chip.contentEditable = 'false'
+    chip.textContent = '@characters'
+    const spacer = document.createTextNode('\u200B ')
+    root.append(chip, spacer)
+    document.body.append(root)
+
+    moveCaretToEndOfTextNode(spacer)
+
+    expect(window.getSelection()?.anchorNode).toBe(spacer)
+    expect(window.getSelection()?.anchorOffset).toBe(spacer.length)
+    root.remove()
   })
 })

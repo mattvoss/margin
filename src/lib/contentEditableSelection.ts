@@ -2,6 +2,17 @@ export interface SavedContentEditableSelection {
   range: Range
 }
 
+/** Keep the caret in editable text after inserting a non-editable chip. */
+export function moveCaretToEndOfTextNode(node: Text): void {
+  const selection = window.getSelection()
+  if (!selection || !node.isConnected) return
+  const range = document.createRange()
+  range.setStart(node, node.length)
+  range.collapse(true)
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
 export function captureContentEditableSelection(
   root: HTMLElement,
 ): SavedContentEditableSelection | null {

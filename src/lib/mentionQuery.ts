@@ -8,7 +8,7 @@
  * opening punctuation. Filename queries never contain spaces, so typing one
  * simply closes the menu and leaves the typed text alone.
  */
-const TRIGGER_BEFORE = /(?:^|[\s([{"'“‘])@([\w./-]*)$/
+const TRIGGER_BEFORE = /(?:^|[\s([{"'“‘\u200B])@([\w./-]*)$/
 
 /** Extract a query from the text before the caret. */
 export function parseMentionQuery(

@@ -18,7 +18,7 @@ import { restorePromptMentions, type MentionTarget } from '../lib/promptMentions
 import { filterMentionFiles, mentionTextFor, rankMentionCandidates, type ReferenceFile } from '../lib/fileMentions'
 import { parseMentionQuery } from '../lib/mentionQuery'
 import { PLANNER_MENTION_SUBAGENTS } from '../lib/scenePlannerMentions'
-import { captureContentEditableSelection, restoreContentEditableSelection } from '../lib/contentEditableSelection'
+import { captureContentEditableSelection, moveCaretToEndOfTextNode, restoreContentEditableSelection } from '../lib/contentEditableSelection'
 import { workspacePayload } from '../lib/workspace'
 import { MentionPicker } from './MentionPicker'
 import { handleMentionPickerKeyDown, type MentionPickerOption } from '../lib/mentionPicker'
@@ -1148,15 +1148,8 @@ export function SimpleAssist() {
     setShowFileDropdown(false)
 
     setTimeout(() => {
-      const currentSel = window.getSelection()
-      if (currentSel) {
-        const rangeAfter = document.createRange()
-        rangeAfter.setStartAfter(zwsp)
-        rangeAfter.collapse(true)
-        currentSel.removeAllRanges()
-        currentSel.addRange(rangeAfter)
-      }
       div.focus()
+      moveCaretToEndOfTextNode(zwsp)
     }, 0)
   }
 
@@ -1180,12 +1173,8 @@ export function SimpleAssist() {
     range.insertNode(fragment)
     setShowFileDropdown(false)
     requestAnimationFrame(() => {
-      const after = document.createRange()
-      after.setStartAfter(spacer)
-      after.collapse(true)
-      sel.removeAllRanges()
-      sel.addRange(after)
       div.focus()
+      moveCaretToEndOfTextNode(spacer)
       handleInput()
     })
   }
@@ -1915,15 +1904,8 @@ export function SimpleAssist() {
 
       // Focus and move caret after the space
       setTimeout(() => {
-        const currentSel = window.getSelection()
-        if (currentSel) {
-          const rangeAfter = document.createRange()
-          rangeAfter.setStartAfter(zwsp)
-          rangeAfter.collapse(true)
-          currentSel.removeAllRanges()
-          currentSel.addRange(rangeAfter)
-        }
         div.focus()
+        moveCaretToEndOfTextNode(zwsp)
         handleInput()
       }, 0)
     } else {
