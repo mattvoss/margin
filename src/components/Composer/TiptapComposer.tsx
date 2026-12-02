@@ -1,0 +1,100 @@
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
+import { EditorContent, useEditor } from '@tiptap/react'
+import StarterKit from '@tiptap/starter-kit'
+import type { JSONContent } from '@tiptap/core'
+import { createMentionExtension } from './mentionExtension'
+import { SelectionTag } from './selectionTag'
+import type { ComposerMention, ComposerOutput } from './types'
+import { serializeComposerContent } from './serialization'
+
+export interface TiptapComposerHandle {
+  clear: () => void
+  focus: () => void
+  setContent: (content: JSONContent) => void
+  insertSelection: (selection: { text: string; from: number; to: number }) => void
+}
+
+interface TiptapComposerProps {
+  value?: string
+  initialContent?: JSONContent
+  onChange: (output: ComposerOutput) => void
+  onSubmit: () => void
+  onEscape?: () => void
+  getMentionItems: (query: string) => ComposerMention[]
+  onMentionSelected?: (item: ComposerMention) => boolean | void
+  emptyMentionMessage: string
+  placeholder: string
+  ariaLabel: string
+  className?: string
+  autoFocus?: boolean
+}
+
+export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerProps>(({ 
+  value,
+  initialContent,
+  onChange,
+  onSubmit,
+  onEscape,
+  getMentionItems,
+  onMentionSelected,
+  emptyMentionMessage,
+  placeholder,
+  ariaLabel,
+  className = '',
+  autoFocus = false,
+}, ref) => {
+  const lastExternalValue = useRef(value)
+  const editor = useEditor({
+    extensions: [
+      StarterKit.configure({ heading: false, blockquote: false, codeBlock: false, horizontalRule: false, bulletList: false, orderedList: false, listItem: false }),
+      createMentionExtension({ getItems: getMentionItems, emptyMessage: emptyMentionMessage, onSelect: onMentionSelected }),
+      SelectionTag,
+    ],
+    content: initialContent ?? undefined,
+    autofocus: autoFocus,
+    editorProps: {
+      attributes: {
+        role: 'textbox',
+        'aria-multiline': 'true',
+        'aria-label': ariaLabel,
+        'data-placeholder': placeholder,
+        class: `min-h-[52px] max-h-[180px] w-full flex-1 self-stretch overflow-y-auto whitespace-pre-wrap break-words bg-transparent px-3 py-2 text-left text-[12px] leading-relaxed text-[var(--text)] outline-none empty:before:pointer-events-none empty:before:text-[var(--text-muted)] empty:before:content-[attr(data-placeholder)] ${className}`,
+      },
+      handleKeyDown: (_view, event) => {
+        if (event.key === 'Escape') {
+          onEscape?.()
+          return false
+        }
+        if (event.key === 'Enter' && !event.shiftKey) {
+          onSubmit()
+          return true
+        }
+        return false
+      },
+      handlePaste: (view, event) => {
+        const text = event.clipboardData?.getData('text/plain')
+        if (text == null) return false
+        view.dispatch(view.state.tr.insertText(text))
+        return true
+      },
+    },
+    onUpdate: ({ editor: currentEditor }) => onChange(serializeComposerContent(currentEditor.getJSON())),
+  })
+
+  useEffect(() => {
+    if (!editor || value === undefined || value === lastExternalValue.current) return
+    lastExternalValue.current = value
+    if (value === '') editor.commands.clearContent()
+  }, [editor, value])
+
+  useImperativeHandle(ref, () => ({
+    clear: () => editor?.commands.clearContent(),
+    focus: () => editor?.commands.focus('end'),
+    setContent: (content) => editor?.commands.setContent(content),
+    insertSelection: (selection) => editor?.commands.insertContent({ type: 'selectionTag', attrs: selection }),
+  }), [editor])
+
+  return <EditorContent editor={editor} />
+})
+
+TiptapComposer.displayName = 'TiptapComposer'
