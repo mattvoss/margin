@@ -146,6 +146,14 @@ describe('filterMentionFiles', () => {
     ])
   })
 
+  it('includes the active document when the picker does not request exclusion', () => {
+    expect(filterMentionFiles(files, '').map((file) => file.path)).toEqual([
+      'characters/elara.md',
+      'notes.md',
+      'styles/cinematic.md',
+    ])
+  })
+
   it('keeps close filename matches visible after a typo', () => {
     const result = filterMentionFiles([
       { name: 'characters.md', path: 'characters.md' },

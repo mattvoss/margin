@@ -78,6 +78,9 @@ import { Context, ContextLabel, ContextValue } from '@/components/ui/context'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
 import { Progress } from '@/components/ui/progress'
 import { CurrentStateButton } from './CurrentStateButton'
+import { MentionPicker } from './MentionPicker'
+import { handleMentionPickerKeyDown, type MentionPickerOption } from '../lib/mentionPicker'
+import { workspacePayload } from '../lib/workspace'
 
 interface PlannerHarness {
   id: string
@@ -386,12 +389,23 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     () => plannerMentionOptions(mentionFiles, mentionQuery, null),
     [mentionFiles, mentionQuery],
   )
-
-  useEffect(() => {
-    if (!mentionOpen || mentionOptions.length === 0) return
-    const option = document.querySelector<HTMLElement>(`[data-scene-mention-index="${highlightedMention}"]`)
-    option?.scrollIntoView({ block: 'nearest' })
-  }, [highlightedMention, mentionOpen, mentionOptions.length])
+  const mentionPickerOptions = useMemo<MentionPickerOption<PlannerMentionOption>[]>(
+    () => mentionOptions.map((option) => ({
+      key: option.kind === 'file' ? `file:${option.path}` : `${option.kind}:${option.id}`,
+      primary: option.kind === 'file'
+        ? option.name
+        : option.kind === 'subagent'
+          ? `@${option.id}`
+          : option.label,
+      secondary: option.kind === 'file'
+        ? option.path
+        : option.kind === 'subagent'
+          ? option.label
+          : option.description,
+      value: option,
+    })),
+    [mentionOptions],
+  )
 
   const resolvedChoice = useMemo(
     () =>
@@ -449,7 +463,11 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
   useEffect(() => {
     if (!open) return
     let cancelled = false
-    apiFetch(`${API_BASE}/api/workspace/files`)
+    apiFetch(`${API_BASE}/api/workspace/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(workspacePayload(workspace)),
+    })
       .then((res) => (res.ok ? res.json() : []))
       .then((data: unknown) => {
         if (!cancelled && Array.isArray(data)) {
@@ -887,7 +905,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     const parsed = parseMentionQuery(before)
     if (!parsed) return
 
-    const mention = mentionTextFor(option, mentionFiles, currentFilePath)
+    const mention = mentionTextFor(option, mentionFiles)
     const start = range.startOffset - parsed.query.length - 1
     if (start < 0) return
     range.setStart(textNode, start)
@@ -955,23 +973,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (mentionOpen && mentionOptions.length > 0) {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault()
-        setHighlightedMention((index) => Math.min(index + 1, mentionOptions.length - 1))
-        return
-      }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault()
-        setHighlightedMention((index) => Math.max(index - 1, 0))
-        return
-      }
-      if (event.key === 'Enter' && !event.shiftKey) {
-        event.preventDefault()
-        handleMentionSelect(mentionOptions[highlightedMention])
-        return
-      }
-    }
+    if (handleMentionPickerKeyDown(event, mentionOpen, mentionPickerOptions, highlightedMention, setHighlightedMention, handleMentionSelect)) return
     if (event.key === 'Escape' && mentionOpen) {
       event.preventDefault()
       setMentionOpen(false)
@@ -1229,37 +1231,14 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
         <div className="shrink-0 border-t border-[var(--border-subtle)] p-3">
           <InputGroup>
             {mentionOpen && (
-              <div className="absolute inset-x-0 bottom-[calc(100%+0.5rem)] z-50 max-h-[min(360px,60vh)] overflow-y-auto overscroll-contain rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-lg">
-                {mentionOptions.length > 0 ? (
-                  mentionOptions.map((option, index) => (
-                    <button
-                      key={option.kind === 'file' ? option.path : option.id}
-                      data-scene-mention-index={index}
-                      type="button"
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => handleMentionSelect(option)}
-                      onMouseEnter={() => setHighlightedMention(index)}
-                      className={`flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left ${index === highlightedMention ? 'bg-[var(--bg-hover)]' : ''}`}
-                    >
-                      {option.kind === 'file' ? (
-                        <>
-                          <span className="truncate text-[11px] font-medium text-[var(--text)]">{option.name}</span>
-                          <span className="truncate text-[10px] text-[var(--text-muted)]">{option.path}</span>
-                        </>
-                      ) : (
-                        <span className="flex min-w-0 flex-col">
-                          <span className="truncate text-[11px] font-medium text-[var(--text)]">{option.label}</span>
-                          <span className="truncate text-[10px] text-[var(--text-muted)]">{option.description}</span>
-                        </span>
-                      )}
-                    </button>
-                  ))
-                ) : (
-                  <div className="px-2 py-2 text-[11px] text-[var(--text-muted)]">
-                     No matching files or actions
-                  </div>
-                )}
-              </div>
+              <MentionPicker
+                testId="scene-mention-picker"
+                options={mentionPickerOptions}
+                highlightedIndex={highlightedMention}
+                onHighlight={setHighlightedMention}
+                onSelect={handleMentionSelect}
+                emptyMessage="No matching files or actions"
+              />
             )}
             <div
               ref={inputRef}

@@ -15,11 +15,13 @@ import { initialAssistRunState, reduceAssistStream } from '../lib/assist-stream'
 import { applyHarnessResult } from '../lib/applyHarnessResult'
 import { scheduleFileRefresh } from '../lib/refreshFiles'
 import { restorePromptMentions, type MentionTarget } from '../lib/promptMentions'
-import { filterMentionFiles, mentionTextFor, type ReferenceFile } from '../lib/fileMentions'
+import { filterMentionFiles, mentionTextFor, rankMentionCandidates, type ReferenceFile } from '../lib/fileMentions'
 import { parseMentionQuery } from '../lib/mentionQuery'
 import { PLANNER_MENTION_SUBAGENTS } from '../lib/scenePlannerMentions'
 import { captureContentEditableSelection, restoreContentEditableSelection } from '../lib/contentEditableSelection'
 import { workspacePayload } from '../lib/workspace'
+import { MentionPicker } from './MentionPicker'
+import { handleMentionPickerKeyDown, type MentionPickerOption } from '../lib/mentionPicker'
 import {
   activePostProcessPreset,
   normalizePostProcessing,
@@ -291,7 +293,6 @@ function buildPromptFragment(
   text: string,
   workspaceFiles: MentionTarget[],
   attached: MentionTarget[],
-  currentPath?: string | null,
 ): DocumentFragment {
   const fragment = document.createDocumentFragment()
   for (const segment of restorePromptMentions(text, attached, workspaceFiles)) {
@@ -301,7 +302,7 @@ function buildPromptFragment(
       fragment.appendChild(
         createFileChip(
           segment.target,
-          mentionTextFor(segment.target, workspaceFiles, currentPath),
+          mentionTextFor(segment.target, workspaceFiles),
         ),
       )
     }
@@ -703,7 +704,7 @@ export function SimpleAssist() {
     try {
       // Attached references win over workspace files: they preserve the exact
       // paths that were tagged when the prompt was sent.
-      const workspaceFiles: MentionTarget[] = openedFiles.map((file) => ({
+      const workspaceFiles: MentionTarget[] = mentionFiles.map((file) => ({
         name: file.name,
         path: file.path,
       }))
@@ -712,7 +713,6 @@ export function SimpleAssist() {
         textToUse,
         workspaceFiles,
         attached,
-        currentFilePath,
       )
 
       // The editor selection is separate context, not prompt text — keep the
@@ -1046,30 +1046,38 @@ export function SimpleAssist() {
 
 
 
-  const filteredFiles = useMemo(
-    () => {
-      const files = new Map<string, ReferenceFile>()
-      for (const file of [...workspaceMentionFiles, ...openedFiles]) {
-        if (!file || typeof file.path !== 'string' || typeof file.name !== 'string') continue
-        files.set(file.path, { name: file.name, path: file.path })
-      }
-      return filterMentionFiles([...files.values()], fileQuery, currentFilePath)
-    },
-    [openedFiles, workspaceMentionFiles, fileQuery, currentFilePath],
+  const mentionFiles = (() => {
+    const files = new Map<string, ReferenceFile>()
+    for (const file of [...workspaceMentionFiles, ...openedFiles]) {
+      if (!file || typeof file.path !== 'string' || typeof file.name !== 'string') continue
+      files.set(file.path, { name: file.name, path: file.path })
+    }
+    return [...files.values()]
+  })()
+  const filteredFiles = filterMentionFiles(mentionFiles, fileQuery)
+  const filteredSubagents = rankMentionCandidates(
+    PLANNER_MENTION_SUBAGENTS,
+    fileQuery,
+    (agent) => [agent.id, agent.label, agent.description],
   )
-  const filteredSubagents = useMemo(() => {
-    const query = fileQuery.trim().toLowerCase()
-    return PLANNER_MENTION_SUBAGENTS.filter((agent) =>
-      !query || `${agent.id} ${agent.label} ${agent.description}`.toLowerCase().includes(query),
-    )
-  }, [fileQuery])
   const mentionOptionCount = filteredSubagents.length + filteredFiles.length
-
-  useEffect(() => {
-    if (!showFileDropdown || mentionOptionCount === 0) return
-    const option = document.querySelector<HTMLElement>(`[data-assist-mention-index="${highlightedIndex}"]`)
-    option?.scrollIntoView({ block: 'nearest' })
-  }, [highlightedIndex, mentionOptionCount, showFileDropdown])
+  const mentionPickerOptions: MentionPickerOption<
+    | { kind: 'subagent'; agent: (typeof filteredSubagents)[number] }
+    | { kind: 'file'; file: ReferenceFile }
+  >[] = [
+    ...filteredSubagents.map((agent) => ({
+      key: `subagent:${agent.id}`,
+      primary: `@${agent.id}`,
+      secondary: agent.label,
+      value: { kind: 'subagent' as const, agent },
+    })),
+    ...filteredFiles.map((file) => ({
+      key: `file:${file.path}`,
+      primary: file.name,
+      secondary: file.path,
+      value: { kind: 'file' as const, file },
+    })),
+  ]
 
   const setComposerText = (text: string) => {
     setInstructionText(text)
@@ -1127,8 +1135,7 @@ export function SimpleAssist() {
 
     const mention = mentionTextFor(
       file,
-      useEditorStore.getState().openedFiles,
-      useEditorStore.getState().currentFilePath,
+      mentionFiles,
     )
     const chip = createFileChip(file, mention)
 
@@ -1810,28 +1817,11 @@ export function SimpleAssist() {
       setPendingEditSelection(null)
       return
     }
-    const mentionCount = mentionOptionCount
-    if (showFileDropdown && mentionCount > 0) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault()
-        setHighlightedIndex((i) => Math.min(i + 1, mentionCount - 1))
-        return
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault()
-        setHighlightedIndex((i) => Math.max(i - 1, 0))
-        return
-      }
-      if (e.key === 'Enter') {
-        e.preventDefault()
-        if (highlightedIndex < filteredSubagents.length) {
-          handleSelectSubagent(filteredSubagents[highlightedIndex])
-        } else {
-          handleSelectFile(filteredFiles[highlightedIndex - filteredSubagents.length])
-        }
-        return
-      }
+    const selectMention = (selected: (typeof mentionPickerOptions)[number]['value']) => {
+      if (selected.kind === 'subagent') handleSelectSubagent(selected.agent)
+      else handleSelectFile(selected.file)
     }
+    if (handleMentionPickerKeyDown(e, showFileDropdown, mentionPickerOptions, highlightedIndex, setHighlightedIndex, selectMention)) return
     if (e.key === 'Escape' && showFileDropdown) {
       e.preventDefault()
       setShowFileDropdown(false)
@@ -1961,42 +1951,18 @@ export function SimpleAssist() {
       <>
         <InputGroup>
           {showFileDropdown && (
-            <div
-              ref={dropdownRef}
-              className="absolute inset-x-0 bottom-[calc(100%+0.5rem)] z-50 max-h-[min(360px,60vh)] overflow-y-auto overscroll-contain rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 shadow-lg"
-            >
-              {filteredFiles.length > 0 || filteredSubagents.length > 0 ? (
-                [...filteredSubagents.map((agent) => ({ type: 'subagent' as const, agent })), ...filteredFiles.map((file) => ({ type: 'file' as const, file }))].map((item, index) => item.type === 'subagent' ? (
-                  <button data-assist-mention-index={index} key={`subagent-${item.agent.id}`} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => handleSelectSubagent(item.agent)} onMouseEnter={() => setHighlightedIndex(index)} className={`flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left ${index === highlightedIndex ? 'bg-[var(--bg-hover)]' : ''}`}>
-                    <span className="truncate text-[11px] font-medium text-[var(--text)]">@{item.agent.id}</span>
-                    <span className="truncate text-[10px] text-[var(--text-muted)]">{item.agent.label}</span>
-                  </button>
-                ) : (
-                  (() => { const file = item.file; return (
-                  <button
-                    key={file.path}
-                    data-assist-mention-index={index}
-                    type="button"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => handleSelectFile(file)}
-                    onMouseEnter={() => setHighlightedIndex(index)}
-                    className={`flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left ${index === highlightedIndex ? 'bg-[var(--bg-hover)]' : ''}`}
-                  >
-                    <span className="truncate text-[11px] font-medium text-[var(--text)]">
-                      {file.name}
-                    </span>
-                    <span className="truncate text-[10px] text-[var(--text-muted)]">
-                      {file.path}
-                    </span>
-                  </button>
-                  ) })
-                ))
-              ) : (
-                <div className="px-2 py-2 text-[11px] text-[var(--text-muted)]">
-                  No matching workspace files
-                </div>
-              )}
-            </div>
+            <MentionPicker
+              testId="assist-mention-picker"
+              containerRef={dropdownRef}
+              options={mentionPickerOptions}
+              highlightedIndex={highlightedIndex}
+              onHighlight={setHighlightedIndex}
+              onSelect={(selected) => {
+                if (selected.kind === 'subagent') handleSelectSubagent(selected.agent)
+                else handleSelectFile(selected.file)
+              }}
+              emptyMessage="No matching workspace files or subagents"
+            />
           )}
           <div
             ref={inputRef}
