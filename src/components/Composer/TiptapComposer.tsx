@@ -120,7 +120,10 @@ export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerPro
     clear: () => editor?.commands.clearContent(),
     focus: () => editor?.commands.focus('end'),
     setContent: (content) => editor?.commands.setContent(content),
-    insertSelection: (selection) => editor?.commands.insertContent({ type: 'selectionTag', attrs: selection }),
+   insertSelection: (selection) => editor?.commands.insertContent([
+     { type: 'selectionTag', attrs: selection },
+     { type: 'text', text: ' ' },
+   ]),
   }), [editor])
 
   return <EditorContent editor={editor} className="min-w-0 w-full flex-1 self-stretch" />

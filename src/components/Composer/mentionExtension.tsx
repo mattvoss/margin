@@ -45,7 +45,10 @@ export function createMentionExtension({
          (item) => [item.label, item.id, item.kind === 'file' ? `${item.name} ${item.path}` : item.description ?? ''],
        ),
       command: ({ editor, range, props }) => {
-        editor.chain().focus().insertContentAt(range, [{ type: 'mention', attrs: props }]).run()
+        editor.chain().focus().insertContentAt(range, [
+          { type: 'mention', attrs: props },
+          { type: 'text', text: ' ' },
+        ]).run()
       },
       render: () => {
         let root: Root | null = null
