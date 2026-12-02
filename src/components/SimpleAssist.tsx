@@ -18,6 +18,8 @@ import { restorePromptMentions, type MentionTarget } from '../lib/promptMentions
 import { filterMentionFiles, mentionTextFor, type ReferenceFile } from '../lib/fileMentions'
 import { parseMentionQuery } from '../lib/mentionQuery'
 import { PLANNER_MENTION_SUBAGENTS } from '../lib/scenePlannerMentions'
+import { captureContentEditableSelection, restoreContentEditableSelection } from '../lib/contentEditableSelection'
+import { workspacePayload } from '../lib/workspace'
 import {
   activePostProcessPreset,
   normalizePostProcessing,
@@ -649,25 +651,46 @@ export function SimpleAssist() {
   const [fileQuery, setFileQuery] = useState('')
   const [highlightedIndex, setHighlightedIndex] = useState(0)
   const inputRef = useRef<HTMLDivElement>(null)
+  const caretRestoreFrameRef = useRef<number | null>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const wasAbortedRef = useRef(false)
 
+  const restoreComposerCaretAfterRender = useCallback((saved: ReturnType<typeof captureContentEditableSelection>) => {
+    if (caretRestoreFrameRef.current !== null) cancelAnimationFrame(caretRestoreFrameRef.current)
+    caretRestoreFrameRef.current = requestAnimationFrame(() => {
+      caretRestoreFrameRef.current = null
+      const input = inputRef.current
+      if (input && document.activeElement === input) {
+        restoreContentEditableSelection(input, saved)
+      }
+    })
+  }, [])
+
   useEffect(() => {
     let cancelled = false
-    apiFetch(`${API_BASE}/api/workspace/files`)
+    apiFetch(`${API_BASE}/api/workspace/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(workspacePayload(settings?.linked_workspace_dir)),
+    })
       .then((res) => (res.ok ? res.json() : []))
       .then((data: unknown) => {
         if (!cancelled && Array.isArray(data)) {
+          const input = inputRef.current
+          const savedSelection = input && document.activeElement === input
+            ? captureContentEditableSelection(input)
+            : null
           setWorkspaceMentionFiles(data.filter(
             (file): file is ReferenceFile =>
               typeof file?.name === 'string' && typeof file?.path === 'string',
           ))
+          if (savedSelection) restoreComposerCaretAfterRender(savedSelection)
         }
       })
       .catch((error) => console.error('Failed to load mention files:', error))
     return () => { cancelled = true }
-  }, [settings?.linked_workspace_dir, showFileDropdown])
+  }, [settings?.linked_workspace_dir, showFileDropdown, restoreComposerCaretAfterRender])
 
   // Pre-fill the input box with a previous prompt so it can be edited and
   // re-sent. Every file the log tagged comes back as a chip: mentions already
@@ -1059,6 +1082,7 @@ export function SimpleAssist() {
     const el = inputRef.current
     if (!el) return
 
+    const savedSelection = captureContentEditableSelection(el)
     const textBefore = getTextBeforeCaret(el)
     const { text, selection: domSelection } = getInputData(el)
     setInstructionText(text)
@@ -1070,13 +1094,15 @@ export function SimpleAssist() {
     const parsed = parseMentionQuery(textBefore)
     if (!parsed) {
       setShowFileDropdown(false)
+      if (savedSelection) restoreComposerCaretAfterRender(savedSelection)
       return
     }
 
     setFileQuery(parsed.query)
     setHighlightedIndex((index) => Math.min(index, Math.max(mentionOptionCount - 1, 0)))
     setShowFileDropdown(true)
-  }, [mentionOptionCount, pendingEditSelection, setPendingEditSelection])
+    if (savedSelection) restoreComposerCaretAfterRender(savedSelection)
+  }, [mentionOptionCount, pendingEditSelection, restoreComposerCaretAfterRender, setPendingEditSelection])
 
   const handleSelectFile = (file: ReferenceFile) => {
     const div = inputRef.current
