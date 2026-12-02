@@ -645,6 +645,14 @@ export function SimpleAssist() {
 
   const [workspaceMentionFiles, setWorkspaceMentionFiles] = useState<ReferenceFile[]>([])
 
+  const [showFileDropdown, setShowFileDropdown] = useState(false)
+  const [fileQuery, setFileQuery] = useState('')
+  const [highlightedIndex, setHighlightedIndex] = useState(0)
+  const inputRef = useRef<HTMLDivElement>(null)
+  const dropdownRef = useRef<HTMLDivElement>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const wasAbortedRef = useRef(false)
+
   useEffect(() => {
     let cancelled = false
     apiFetch(`${API_BASE}/api/workspace/files`)
@@ -659,15 +667,7 @@ export function SimpleAssist() {
       })
       .catch((error) => console.error('Failed to load mention files:', error))
     return () => { cancelled = true }
-  }, [settings?.linked_workspace_dir])
-
-  const [showFileDropdown, setShowFileDropdown] = useState(false)
-  const [fileQuery, setFileQuery] = useState('')
-  const [highlightedIndex, setHighlightedIndex] = useState(0)
-  const inputRef = useRef<HTMLDivElement>(null)
-  const dropdownRef = useRef<HTMLDivElement>(null)
-  const abortRef = useRef<AbortController | null>(null)
-  const wasAbortedRef = useRef(false)
+  }, [settings?.linked_workspace_dir, showFileDropdown])
 
   // Pre-fill the input box with a previous prompt so it can be edited and
   // re-sent. Every file the log tagged comes back as a chip: mentions already
