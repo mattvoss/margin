@@ -643,6 +643,24 @@ export function SimpleAssist() {
     fetchSettings()
   }, [fetchSettings])
 
+  const [workspaceMentionFiles, setWorkspaceMentionFiles] = useState<ReferenceFile[]>([])
+
+  useEffect(() => {
+    let cancelled = false
+    apiFetch(`${API_BASE}/api/workspace/files`)
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data: unknown) => {
+        if (!cancelled && Array.isArray(data)) {
+          setWorkspaceMentionFiles(data.filter(
+            (file): file is ReferenceFile =>
+              typeof file?.name === 'string' && typeof file?.path === 'string',
+          ))
+        }
+      })
+      .catch((error) => console.error('Failed to load mention files:', error))
+    return () => { cancelled = true }
+  }, [settings?.linked_workspace_dir])
+
   const [showFileDropdown, setShowFileDropdown] = useState(false)
   const [fileQuery, setFileQuery] = useState('')
   const [highlightedIndex, setHighlightedIndex] = useState(0)
@@ -1006,8 +1024,12 @@ export function SimpleAssist() {
 
 
   const filteredFiles = useMemo(
-    () => filterMentionFiles(openedFiles, fileQuery, currentFilePath),
-    [openedFiles, fileQuery, currentFilePath],
+    () => {
+      const files = new Map<string, ReferenceFile>()
+      for (const file of [...workspaceMentionFiles, ...openedFiles]) files.set(file.path, file)
+      return filterMentionFiles([...files.values()], fileQuery, currentFilePath)
+    },
+    [openedFiles, workspaceMentionFiles, fileQuery, currentFilePath],
   )
   const filteredSubagents = useMemo(() => {
     const query = fileQuery.trim().toLowerCase()
@@ -1051,7 +1073,7 @@ export function SimpleAssist() {
     setFileQuery(parsed.query)
     setHighlightedIndex((index) => Math.min(index, Math.max(mentionOptionCount - 1, 0)))
     setShowFileDropdown(true)
-  }, [pendingEditSelection, setPendingEditSelection])
+  }, [mentionOptionCount, pendingEditSelection, setPendingEditSelection])
 
   const handleSelectFile = (file: ReferenceFile) => {
     const div = inputRef.current
