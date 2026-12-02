@@ -61,11 +61,19 @@ export function createMentionExtension({
           if (!popup) return
           const rect = props.clientRect?.()
           if (rect) {
-            const position = suggestionPosition(rect, { width: window.innerWidth, height: window.innerHeight })
+            const popupWidth = popup.offsetWidth || 360
+            const position = suggestionPosition(
+              rect,
+              { width: window.innerWidth, height: window.innerHeight },
+              8,
+              360,
+              popupWidth,
+            )
             popup.style.left = `${position.left}px`
             popup.style.top = `${position.placement === 'above' ? position.top - position.maxHeight : position.top}px`
             popup.style.maxHeight = `${position.maxHeight}px`
             popup.style.overflowY = 'auto'
+            popup.style.maxWidth = `calc(100vw - 16px)`
             popup.dataset.placement = position.placement
           }
           const items = props.items

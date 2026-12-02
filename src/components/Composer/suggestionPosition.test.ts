@@ -28,4 +28,13 @@ describe('suggestionPosition', () => {
       maxHeight: 82,
     })
   })
+
+  it('keeps a wide popup inside the left and right viewport edges', () => {
+    expect(suggestionPosition({ top: 100, bottom: 124, left: 2 }, { width: 800, height: 900 }, 8, 360, 360).left).toBe(8)
+    expect(suggestionPosition({ top: 100, bottom: 124, left: 790 }, { width: 800, height: 900 }, 8, 360, 360).left).toBe(432)
+  })
+
+  it('shrinks the effective popup width on narrow viewports', () => {
+    expect(suggestionPosition({ top: 100, bottom: 124, left: 100 }, { width: 200, height: 900 }, 8, 360, 360).left).toBe(8)
+  })
 })
