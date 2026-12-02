@@ -31,6 +31,59 @@ export interface MentionMatcher {
   findRanges: (text: string) => MentionMatch[]
 }
 
+function normalizeMentionSearch(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, '')
+}
+
+function editDistance(a: string, b: string): number {
+  const previous = Array.from({ length: b.length + 1 }, (_, index) => index)
+  for (let i = 1; i <= a.length; i += 1) {
+    let diagonal = previous[0]
+    previous[0] = i
+    for (let j = 1; j <= b.length; j += 1) {
+      const saved = previous[j]
+      previous[j] = a[i - 1] === b[j - 1]
+        ? diagonal
+        : 1 + Math.min(previous[j], previous[j - 1], diagonal)
+      diagonal = saved
+    }
+  }
+  return previous[b.length]
+}
+
+/** Rank mention candidates without dropping close matches after a typo. */
+export function rankMentionCandidates<T>(
+  items: T[],
+  query: string,
+  fields: (item: T) => string[],
+): T[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return [...items]
+  const normalizedQuery = normalizeMentionSearch(q)
+  return items
+    .map((item, index) => {
+      const values = fields(item).filter(Boolean).map((value) => value.toLowerCase())
+      const normalized = values.map(normalizeMentionSearch)
+      let score = Number.POSITIVE_INFINITY
+      for (const [fieldIndex, value] of values.entries()) {
+        const compact = normalized[fieldIndex]
+        if (value === q) score = Math.min(score, fieldIndex * 2)
+        else if (compact === normalizedQuery) score = Math.min(score, 3 + fieldIndex * 2)
+        else if (value.startsWith(q) || compact.startsWith(normalizedQuery)) score = Math.min(score, 10 + fieldIndex * 2)
+        else if (value.includes(q) || compact.includes(normalizedQuery)) score = Math.min(score, 20 + fieldIndex * 2)
+        else if (normalizedQuery.length >= 2 && compact.includes(normalizedQuery.slice(0, -1))) score = Math.min(score, 35 + fieldIndex * 2)
+        else if (normalizedQuery.length >= 3) {
+          const distance = editDistance(normalizedQuery, compact.slice(0, normalizedQuery.length))
+          if (distance <= Math.max(1, Math.floor(normalizedQuery.length / 4))) score = Math.min(score, 50 + distance * 5 + fieldIndex * 2)
+        }
+      }
+      return { item, score, index }
+    })
+    .filter((entry) => Number.isFinite(entry.score))
+    .sort((a, b) => a.score - b.score || a.index - b.index)
+    .map((entry) => entry.item)
+}
+
 /** `@` can only reference workspace markdown — never prompts or hidden paths. */
 export function isReferenceablePath(path: string): boolean {
   if (!path || !path.toLowerCase().endsWith('.md')) return false
@@ -170,30 +223,7 @@ export function filterMentionFiles(
   currentPath?: string | null,
 ): ReferenceFile[] {
   const q = query.trim().toLowerCase()
-  const ranked: Array<{ file: ReferenceFile; score: number }> = []
-
-  for (const file of files) {
-    if (!isReferenceablePath(file.path) || file.path === currentPath) continue
-
-    let score: number
-    if (!q) {
-      score = 0
-    } else {
-      const name = file.name.toLowerCase()
-      const path = file.path.toLowerCase()
-      if (name.startsWith(q)) score = 0
-      else if (name.includes(q)) score = 1
-      else if (path.startsWith(q)) score = 2
-      else if (path.includes(q)) score = 3
-      else continue
-    }
-
-    ranked.push({ file, score })
-  }
-
-  ranked.sort(
-    (a, b) => a.score - b.score || a.file.path.localeCompare(b.file.path),
-  )
-
-  return ranked.map(({ file }) => file)
+  const candidates = files.filter((file) => isReferenceablePath(file.path) && file.path !== currentPath)
+  const ranked = rankMentionCandidates(candidates, q, (file) => [file.name, file.path])
+  return q ? ranked : ranked.sort((a, b) => a.path.localeCompare(b.path))
 }

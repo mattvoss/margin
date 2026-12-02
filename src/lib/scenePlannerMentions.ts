@@ -1,4 +1,4 @@
-import { isReferenceablePath, type ReferenceFile } from './fileMentions'
+import { isReferenceablePath, rankMentionCandidates, type ReferenceFile } from './fileMentions'
 
 export interface PlannerMentionAction {
   kind: 'action'
@@ -80,15 +80,12 @@ export function plannerMentionOptions(
       uniqueFiles.set(file.path, { ...file, kind: 'file' })
     }
   }
-  const fileOptions = [...uniqueFiles.values()]
-    .filter(file => file.path.toLowerCase().endsWith('.md'))
-    .filter(file => !q || `${file.name} ${file.path}`.toLowerCase().includes(q))
-    .sort((a, b) => a.path.localeCompare(b.path))
-  const actionOptions = PLANNER_MENTION_ACTIONS.filter(action =>
-    !q || `${action.label} ${action.description} ${action.id}`.toLowerCase().includes(q),
+  const fileOptions = rankMentionCandidates(
+    [...uniqueFiles.values()].filter((file) => file.path.toLowerCase().endsWith('.md')),
+    q,
+    (file) => [file.name, file.path],
   )
-  const subagentOptions = PLANNER_MENTION_SUBAGENTS.filter(agent =>
-    !q || `${agent.label} ${agent.description} ${agent.id}`.toLowerCase().includes(q),
-  )
+  const actionOptions = rankMentionCandidates(PLANNER_MENTION_ACTIONS, q, (action) => [action.id, action.label, action.description])
+  const subagentOptions = rankMentionCandidates(PLANNER_MENTION_SUBAGENTS, q, (agent) => [agent.id, agent.label, agent.description])
   return [...subagentOptions, ...actionOptions, ...fileOptions]
 }

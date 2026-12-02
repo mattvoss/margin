@@ -145,6 +145,19 @@ describe('filterMentionFiles', () => {
       'styles/cinematic.md',
     ])
   })
+
+  it('keeps close filename matches visible after a typo', () => {
+    const result = filterMentionFiles([
+      { name: 'characters.md', path: 'characters.md' },
+      { name: 'chapter.md', path: 'chapter.md' },
+    ], 'charcters')
+    expect(result[0]?.name).toBe('characters.md')
+  })
+
+  it('matches separator-free queries against paths and names', () => {
+    const result = filterMentionFiles([{ name: 'scene-notes.md', path: 'research/scene-notes.md' }], 'scenenotes')
+    expect(result).toHaveLength(1)
+  })
 })
 
 describe('isReferenceablePath', () => {
