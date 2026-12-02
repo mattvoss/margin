@@ -484,6 +484,7 @@ export function SimpleAssist() {
 
   const [composerOutput, setComposerOutput] = useState<ComposerOutput>({ text: '', refPaths: [], subagent: null, selection: null })
   const inputRef = useRef<TiptapComposerHandle>(null)
+  const insertedPendingSelectionRef = useRef<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const wasAbortedRef = useRef(false)
 
@@ -1458,8 +1459,18 @@ export function SimpleAssist() {
   }
 
   useEffect(() => {
-    if (!pendingEditSelection || composerOutput.selection?.from === pendingEditSelection.from) return
+    if (!pendingEditSelection) {
+      insertedPendingSelectionRef.current = null
+      return
+    }
+    const selectionKey = `${pendingEditSelection.from}:${pendingEditSelection.to}:${pendingEditSelection.text}`
+    if (insertedPendingSelectionRef.current === selectionKey) return
+    if (composerOutput.selection?.from === pendingEditSelection.from) {
+      insertedPendingSelectionRef.current = selectionKey
+      return
+    }
     inputRef.current?.insertSelection(pendingEditSelection)
+    insertedPendingSelectionRef.current = selectionKey
   }, [pendingEditSelection, composerOutput.selection])
 
   const hasHistory = filteredLogs.length > 0 || isWorking || assistRun.stageOrder.length > 0 || !!streamingChatText || !!errorText || !!noticeText
@@ -1479,7 +1490,11 @@ export function SimpleAssist() {
           <TiptapComposer
             ref={inputRef}
             value={instructionText}
-            onChange={(output) => { setComposerOutput(output); setInstructionText(output.text) }}
+             onChange={(output) => {
+               setComposerOutput(output)
+               setInstructionText(output.text)
+               if (pendingEditSelection && !output.selection) setPendingEditSelection(null)
+             }}
             onSubmit={() => { if (instructionText && !isWorking) void (mode === 'chat' ? handleChat() : handleEdit()) }}
              getMentionItems={(query) => mentionItems.filter((item) => `${item.id} ${item.label} ${item.kind === 'file' ? `${item.name} ${item.path}` : item.description ?? ''}`.toLowerCase().includes(query.toLowerCase()))}
              onFocus={() => { void refreshMentionFiles() }}
