@@ -48,8 +48,29 @@ export const writingDeterministicCheckSchema = z.object({
 
 export const writingPredictablePatternSpanSchema = z.object({
   sentence: z.string().trim().min(1).max(500),
+  sentenceIndex: z.number().int().nonnegative().max(2000).optional(),
   signal: z.enum(['repetition', 'uniform_rhythm', 'common_phrase', 'low_perplexity', 'low_variance_window', 'adjacent_low_block', 'low_density']),
   detail: z.string().trim().min(1).max(300),
+})
+
+export const writingPredictablePatternTokenSpanSchema = z.object({
+  text: z.string().trim().min(1).max(500),
+  sentence: z.string().trim().min(1).max(500),
+  sentenceIndex: z.number().int().nonnegative().max(2000),
+  tokenStart: z.number().int().nonnegative().max(100_000),
+  tokenEnd: z.number().int().gt(0).max(100_000),
+  contentTokenCount: z.number().int().positive().max(100_000),
+  meanLogprob: z.number().finite().max(0),
+  threshold: z.number().finite().max(0),
+  thresholdBasis: z.string().trim().min(1).max(160),
+  confidence: z.enum(['low', 'medium', 'high']),
+})
+
+export const writingPredictablePatternDistributionSchema = z.object({
+  meanEntropy: z.number().nonnegative().finite(),
+  meanTopProbability: z.number().min(0).max(1).finite(),
+  tokenCount: z.number().int().nonnegative().max(100_000),
+  detail: z.string().min(1).max(300),
 })
 
 export const writingSentenceScoreSchema = z.object({
@@ -78,16 +99,19 @@ export const writingPredictablePatternSchema = z.object({
   predictableSentenceCount: z.number().int().nonnegative().max(2000),
   density: z.number().min(0).max(1),
   spans: z.array(writingPredictablePatternSpanSchema).max(12),
+  tokenSpans: z.array(writingPredictablePatternTokenSpanSchema).max(12).optional(),
   sentenceScores: z.array(writingSentenceScoreSchema).max(2000).optional(),
   windows: z.array(writingPredictablePatternWindowSchema).max(100).optional(),
   targetDensity: z.number().min(0).max(1).optional(),
   flaggedDensity: z.number().min(0).max(1).optional(),
   perplexity: z.object({
     status: z.enum(['available', 'unavailable']),
+    scoreSource: z.enum(['original_generation', 'fresh_revision', 'unavailable']).optional(),
     mean: z.number().positive().finite().optional(),
     tokenCount: z.number().int().nonnegative().max(100_000).optional(),
     detail: z.string().min(1).max(300),
   }).optional(),
+  distribution: writingPredictablePatternDistributionSchema.optional(),
 })
 
 export const englishStyleCheckSchema = z.object({
@@ -128,6 +152,8 @@ export type WritingModelReview = z.infer<typeof writingModelReviewSchema>
 export type WritingEvaluationClarification = z.infer<typeof writingEvaluationClarificationSchema>
 export type WritingDeterministicCheck = z.infer<typeof writingDeterministicCheckSchema>
 export type WritingPredictablePattern = z.infer<typeof writingPredictablePatternSchema>
+export type WritingPredictablePatternTokenSpan = z.infer<typeof writingPredictablePatternTokenSpanSchema>
+export type WritingPredictablePatternDistribution = z.infer<typeof writingPredictablePatternDistributionSchema>
 export type WritingSentenceScore = z.infer<typeof writingSentenceScoreSchema>
 export type EnglishStyleCheck = z.infer<typeof englishStyleCheckSchema>
 export type EnglishStyleCheckResult = z.infer<typeof englishStyleCheckResultSchema>

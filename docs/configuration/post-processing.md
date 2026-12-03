@@ -14,6 +14,8 @@ A preset contains an ordered list of passes. Each pass:
 - can optionally receive character context, recent scene turns, pinned reference files, or a document window
 - is independent: disabling or reordering one pass never rewrites another pass's prompt
 
+Write-mode prose evaluation is a separate flow. It may use generation log probabilities to identify advisory predictable-pattern spans and run a bounded targeted revision; post-processing passes do not consume those log probabilities and are not automatically added to Write-mode output.
+
 Passes are instructed to preserve the established voice, meaning, events, dialogue intent, POV, tense, and level of detail, and to make only the smallest safe improvement. If a pass fails or returns empty output, Margin keeps the previous text and continues. A failed pass never discards the generation.
 
 ## Starter passes

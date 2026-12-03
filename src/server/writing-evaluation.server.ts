@@ -4,6 +4,7 @@ import {
   type WritingDeterministicCheck,
   type WritingModelReview,
   type WritingPredictablePattern,
+  type WritingPredictablePatternTokenSpan,
   type EnglishStyleCheckResult,
 } from '../lib/writingEvaluation'
 
@@ -43,16 +44,27 @@ export interface PredictablePatternOptions {
   minScoredTokens?: number
   windowSize?: number
   windowStdDev?: number
+  tokenSpanMinContentTokens?: number
+  tokenSpanMinRunTokens?: number
+  tokenSpanPercentile?: number
+  tokenSpanMax?: number
+  scoreSource?: 'original_generation' | 'fresh_revision' | 'unavailable'
 }
 
 export interface TokenLogprob {
   token: string
   logprob: number
+  topLogprobs?: Array<{ token: string; logprob: number }>
 }
 
 const DEFAULT_PREDICTABLE_PATTERN_OPTIONS: Required<Pick<PredictablePatternOptions,
   'lowPerplexityThreshold' | 'adjacentPerplexityThreshold' | 'densityPerplexityThreshold' |
-  'targetDensity' | 'minScoredTokens' | 'windowSize' | 'windowStdDev'>> = {
+  'targetDensity' | 'minScoredTokens' | 'windowSize' | 'windowStdDev'>> & {
+  tokenSpanMinContentTokens: number
+  tokenSpanMinRunTokens: number
+  tokenSpanPercentile: number
+  tokenSpanMax: number
+} = {
   lowPerplexityThreshold: 22,
   adjacentPerplexityThreshold: 30,
   densityPerplexityThreshold: 25,
@@ -60,6 +72,10 @@ const DEFAULT_PREDICTABLE_PATTERN_OPTIONS: Required<Pick<PredictablePatternOptio
   minScoredTokens: 4,
   windowSize: 14,
   windowStdDev: 14,
+  tokenSpanMinContentTokens: 3,
+  tokenSpanMinRunTokens: 3,
+  tokenSpanPercentile: 0.25,
+  tokenSpanMax: 12,
 }
 
 /** Calculate perplexity from token log probabilities returned by a language model. */
@@ -96,8 +112,17 @@ export function extractTokenLogprobRecords(metadata: unknown, providerName?: str
     const record = item as Record<string, unknown>
     const value = record.logprob
     const token = record.token
+    const alternatives = Array.isArray(record.top_logprobs)
+      ? record.top_logprobs.flatMap((candidate) => {
+          if (!candidate || typeof candidate !== 'object') return []
+          const item = candidate as Record<string, unknown>
+          return typeof item.token === 'string' && typeof item.logprob === 'number' && Number.isFinite(item.logprob) && item.logprob <= 0
+            ? [{ token: item.token, logprob: item.logprob }]
+            : []
+        }).slice(0, 20)
+      : undefined
     return typeof value === 'number' && Number.isFinite(value) && value <= 0 && typeof token === 'string'
-      ? [{ token, logprob: value }]
+      ? [{ token, logprob: value, ...(alternatives?.length ? { topLogprobs: alternatives } : {}) }]
       : []
   }).slice(0, 100_000)
   return result.length ? result : null
@@ -116,9 +141,10 @@ export function attachPerplexity(
   if (!records?.length) {
     return {
       ...diagnostic,
+      tokenSpans: [],
       perplexity: mean == null
-        ? { status: 'unavailable', detail: 'Token log probabilities were not supplied by the configured endpoint; no perplexity score was inferred.' }
-        : { status: 'available', mean, tokenCount: numericLogprobs!.length, detail: 'Calculated from token log probabilities returned by the configured endpoint.' },
+        ? { status: 'unavailable', scoreSource: 'unavailable', detail: 'Token log probabilities were not supplied by the configured endpoint; no perplexity score was inferred.' }
+        : { status: 'available', scoreSource: options.scoreSource ?? 'original_generation', mean, tokenCount: numericLogprobs!.length, detail: 'Calculated from token log probabilities returned by the configured endpoint.' },
     }
   }
   const sentenceScores = analyzeSentenceLogprobs(records, options)
@@ -126,8 +152,93 @@ export function attachPerplexity(
     ...diagnostic,
     ...sentenceScores,
     perplexity: mean == null
-      ? { status: 'unavailable', detail: 'Token log probabilities were not supplied by the configured endpoint; no perplexity score was inferred.' }
-      : { status: 'available', mean, tokenCount: logprobs!.length, detail: 'Calculated from token log probabilities returned by the configured endpoint.' },
+      ? { status: 'unavailable', scoreSource: 'unavailable', detail: 'Token log probabilities were not supplied by the configured endpoint; no perplexity score was inferred.' }
+      : { status: 'available', scoreSource: options.scoreSource ?? 'original_generation', mean, tokenCount: logprobs!.length, detail: 'Calculated from token log probabilities returned by the configured endpoint.' },
+    distribution: calculateDistribution(records),
+  }
+}
+
+export interface FreshLogprobScoreInput {
+  baseUrl: string
+  model: string
+  apiKey?: string
+  text: string
+  signal?: AbortSignal
+  fetchImpl?: typeof fetch
+}
+
+/**
+ * Best-effort scoring for revised prose. OpenAI-compatible completion
+ * endpoints may echo the supplied prompt with token log probabilities; chat
+ * endpoints that do not expose this capability return null without affecting
+ * the writing flow.
+ */
+export async function scoreTextWithLogprobs(input: FreshLogprobScoreInput): Promise<TokenLogprob[] | null> {
+  const fetcher = input.fetchImpl ?? fetch
+  try {
+    const response = await fetcher(`${input.baseUrl.replace(/\/+$/u, '')}/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(input.apiKey ? { Authorization: `Bearer ${input.apiKey}` } : {}),
+      },
+      body: JSON.stringify({
+        model: input.model,
+        prompt: input.text,
+        max_tokens: 1,
+        temperature: 0,
+        echo: true,
+        logprobs: 5,
+      }),
+      signal: input.signal,
+    })
+    if (!response.ok) return null
+    const body = await response.json() as Record<string, unknown>
+    const choice = Array.isArray(body.choices) && body.choices[0] && typeof body.choices[0] === 'object'
+      ? body.choices[0] as Record<string, unknown>
+      : null
+    const logprobs = choice?.logprobs
+    if (!logprobs || typeof logprobs !== 'object') return null
+    const payload = logprobs as Record<string, unknown>
+    const tokenValues = Array.isArray(payload.tokens) ? payload.tokens : null
+    const tokenLogprobValues = Array.isArray(payload.token_logprobs) ? payload.token_logprobs : null
+    const tokens = Array.isArray(payload.content)
+      ? payload.content
+      : tokenValues && tokenLogprobValues
+        ? tokenValues.map((token, index) => ({ token, logprob: tokenLogprobValues[index] }))
+        : null
+    if (!tokens) return null
+    const records = tokens.flatMap((item) => {
+      if (!item || typeof item !== 'object') return []
+      const record = item as Record<string, unknown>
+      return typeof record.token === 'string' && typeof record.logprob === 'number' && Number.isFinite(record.logprob) && record.logprob <= 0
+        ? [{ token: record.token, logprob: record.logprob }]
+        : []
+    }).slice(0, 100_000)
+    return records.length ? records : null
+  } catch {
+    return null
+  }
+}
+
+function calculateDistribution(records: readonly TokenLogprob[]): WritingPredictablePattern['distribution'] {
+  const withAlternatives = records.filter((record) => record.topLogprobs?.length)
+  if (!withAlternatives.length) return undefined
+  let entropyTotal = 0
+  let topProbabilityTotal = 0
+  for (const record of withAlternatives) {
+    const alternatives = record.topLogprobs!
+    const probabilities = alternatives.map((item) => Math.exp(item.logprob))
+    const mass = probabilities.reduce((sum, value) => sum + value, 0)
+    const normalized = mass > 0 ? probabilities.map((value) => value / mass) : []
+    entropyTotal += normalized.reduce((sum, value) => sum - value * Math.log(value), 0)
+    topProbabilityTotal += Math.max(...probabilities)
+  }
+  return {
+    meanEntropy: Number((entropyTotal / withAlternatives.length).toFixed(4)),
+    meanTopProbability: Number((topProbabilityTotal / withAlternatives.length).toFixed(4)),
+    tokenCount: withAlternatives.length,
+    detail: 'Calculated from top-token alternatives returned by the configured endpoint; omitted when alternatives were unavailable.',
   }
 }
 
@@ -149,9 +260,9 @@ function sentenceRecordsFromTokens(records: readonly TokenLogprob[]): TokenLogpr
 function analyzeSentenceLogprobs(
   records: readonly TokenLogprob[],
   options: PredictablePatternOptions,
-): Pick<WritingPredictablePattern, 'sentenceScores' | 'windows' | 'targetDensity' | 'flaggedDensity' | 'spans'> {
+): Pick<WritingPredictablePattern, 'sentenceScores' | 'windows' | 'targetDensity' | 'flaggedDensity' | 'spans' | 'tokenSpans'> {
   const sentenceRecords = sentenceRecordsFromTokens(records)
-  if (!sentenceRecords.length) return { sentenceScores: [], windows: [], targetDensity: DEFAULT_PREDICTABLE_PATTERN_OPTIONS.targetDensity, flaggedDensity: 0, spans: [] }
+  if (!sentenceRecords.length) return { sentenceScores: [], windows: [], targetDensity: DEFAULT_PREDICTABLE_PATTERN_OPTIONS.targetDensity, flaggedDensity: 0, spans: [], tokenSpans: [] }
   const lowThreshold = boundedOption(options.lowPerplexityThreshold, DEFAULT_PREDICTABLE_PATTERN_OPTIONS.lowPerplexityThreshold, 1, 10_000)
   const adjacentThreshold = boundedOption(options.adjacentPerplexityThreshold, DEFAULT_PREDICTABLE_PATTERN_OPTIONS.adjacentPerplexityThreshold, lowThreshold, 10_000)
   const densityThreshold = boundedOption(options.densityPerplexityThreshold, DEFAULT_PREDICTABLE_PATTERN_OPTIONS.densityPerplexityThreshold, lowThreshold, 10_000)
@@ -159,14 +270,14 @@ function analyzeSentenceLogprobs(
   const minTokens = Math.round(boundedOption(options.minScoredTokens, DEFAULT_PREDICTABLE_PATTERN_OPTIONS.minScoredTokens, 1, 100))
   const windowSize = Math.round(boundedOption(options.windowSize, DEFAULT_PREDICTABLE_PATTERN_OPTIONS.windowSize, 2, 100))
   const windowStdDev = boundedOption(options.windowStdDev, DEFAULT_PREDICTABLE_PATTERN_OPTIONS.windowStdDev, 0, 10_000)
-  const sentenceScores = sentenceRecords.map((sentenceTokens, index) => {
+  const sentenceScores: NonNullable<WritingPredictablePattern['sentenceScores']> = sentenceRecords.map((sentenceTokens, index) => {
     const sentence = sentenceTokens.map((record) => record.token).join('').replace(/\s+/gu, ' ').trim()
     const tokenCount = sentenceTokens.length
     const sentenceLogprobs = sentenceTokens.map((record) => record.logprob)
     const perplexity = tokenCount >= minTokens ? calculatePerplexity(sentenceLogprobs) : null
     const exclusionReason = getSentenceExclusionReason(sentence, tokenCount, minTokens)
     const excluded = exclusionReason ? { reason: exclusionReason } : undefined
-    return { index, sentence: sentence.slice(0, 500), tokenCount, perplexity, signals: [] as Array<'low_perplexity' | 'low_variance_window' | 'adjacent_low_block' | 'low_density' | 'repetition' | 'uniform_rhythm'>, confidence: 'low' as const, ...(excluded ? { excluded } : {}) }
+    return { index, sentence: sentence.slice(0, 500), tokenCount, perplexity, signals: [] as Array<'low_perplexity' | 'low_variance_window' | 'adjacent_low_block' | 'low_density' | 'repetition' | 'uniform_rhythm'>, confidence: 'low' as 'low' | 'medium' | 'high', ...(excluded ? { excluded } : {}) }
   })
   const eligible = sentenceScores.filter((score) => score.perplexity != null && !score.excluded)
   const lowCount = eligible.filter((score) => score.perplexity! < densityThreshold).length
@@ -201,7 +312,7 @@ function analyzeSentenceLogprobs(
     if (!score.excluded && score.perplexity != null && score.perplexity < lowThreshold) score.signals.push('low_perplexity')
     if (flaggedDensity > targetDensity && !score.excluded && score.perplexity != null && score.perplexity < densityThreshold) score.signals.push('low_density')
     score.signals = [...new Set(score.signals)]
-    score.confidence = score.signals.length >= 3 ? 'high' : score.signals.length >= 2 ? 'medium' : 'low'
+    score.confidence = (score.signals.length >= 3 ? 'high' : score.signals.length >= 2 ? 'medium' : 'low') as 'low' | 'medium' | 'high'
   }
   const candidates = eligible.length >= 4 && flaggedDensity > targetDensity
     ? sentenceScores
@@ -214,7 +325,105 @@ function analyzeSentenceLogprobs(
         detail: `Sentence-level perplexity ${score.perplexity?.toFixed(1) ?? 'unavailable'} with ${score.signals.length} supporting flatness signals.`,
       }))
     : []
-  return { sentenceScores, windows: windows.slice(0, 100), targetDensity, flaggedDensity: Number(flaggedDensity.toFixed(4)), spans: candidates }
+  const tokenSpans = detectLowSurpriseTokenSpans(sentenceRecords, sentenceScores, options)
+  return { sentenceScores, windows: windows.slice(0, 100), targetDensity, flaggedDensity: Number(flaggedDensity.toFixed(4)), spans: candidates, tokenSpans }
+}
+
+const FUNCTION_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'but', 'by', 'can',
+  'could', 'did', 'do', 'for', 'from', 'had', 'has', 'have', 'he', 'her',
+  'hers', 'him', 'his', 'how', 'i', 'if', 'in', 'into', 'is', 'it', 'its',
+  'may', 'me', 'might', 'my', 'no', 'nor', 'not', 'of', 'on', 'or', 'our',
+  'she', 'should', 'so', 'some', 'than', 'that', 'the', 'their', 'them',
+  'then', 'there', 'these', 'they', 'this', 'those', 'to', 'was', 'we',
+  'were', 'what', 'when', 'where', 'which', 'who', 'will', 'with', 'would',
+  'you', 'your',
+])
+
+function tokenWords(token: string): string[] {
+  return token.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+}
+
+function contentToken(token: string): boolean {
+  const words = tokenWords(token)
+  return words.length > 0 && words.some((word) => !FUNCTION_WORDS.has(word))
+}
+
+function detectLowSurpriseTokenSpans(
+  sentenceRecords: readonly TokenLogprob[][],
+  sentenceScores: readonly NonNullable<WritingPredictablePattern['sentenceScores']>[number][],
+  options: PredictablePatternOptions,
+): WritingPredictablePatternTokenSpan[] {
+  const minContentTokens = Math.round(boundedOption(options.tokenSpanMinContentTokens, DEFAULT_PREDICTABLE_PATTERN_OPTIONS.tokenSpanMinContentTokens, 2, 30))
+  const minRunTokens = Math.round(boundedOption(options.tokenSpanMinRunTokens, DEFAULT_PREDICTABLE_PATTERN_OPTIONS.tokenSpanMinRunTokens, minContentTokens, 100))
+  const percentile = boundedOption(options.tokenSpanPercentile, DEFAULT_PREDICTABLE_PATTERN_OPTIONS.tokenSpanPercentile, 0.05, 0.5)
+  const maxSpans = Math.round(boundedOption(options.tokenSpanMax, DEFAULT_PREDICTABLE_PATTERN_OPTIONS.tokenSpanMax, 1, 12))
+  const scoredContent = sentenceRecords.flat().filter((record) => contentToken(record.token))
+  if (!scoredContent.length) return []
+  const sorted = scoredContent.map((record) => record.logprob).sort((a, b) => a - b)
+  const threshold = sorted[Math.min(sorted.length - 1, Math.floor((1 - percentile) * (sorted.length - 1)))]
+  if (threshold == null) return []
+
+  const spans: WritingPredictablePatternTokenSpan[] = []
+  let globalIndex = 0
+  for (let sentenceIndex = 0; sentenceIndex < sentenceRecords.length && spans.length < maxSpans; sentenceIndex += 1) {
+    const records = sentenceRecords[sentenceIndex]!
+    const score = sentenceScores[sentenceIndex]
+    const sentence = records.map((record) => record.token).join('').replace(/\s+/gu, ' ').trim()
+    const excluded = score?.excluded != null
+    let runStart = -1
+    let runEnd = -1
+    let contentCount = 0
+    const flush = (): void => {
+      const supported = (score?.signals.length ?? 0) >= 2
+      if (runStart < 0 || runEnd < runStart || contentCount < minContentTokens || runEnd - runStart < minRunTokens || excluded || !supported) {
+        runStart = -1
+        runEnd = -1
+        contentCount = 0
+        return
+      }
+      const run = records.slice(runStart, runEnd)
+      const contentWords = run.flatMap((record) => tokenWords(record.token).filter((word) => !FUNCTION_WORDS.has(word)))
+      if (contentWords.length < minContentTokens) {
+        runStart = -1
+        runEnd = -1
+        contentCount = 0
+        return
+      }
+      const meanLogprob = run.reduce((sum, record) => sum + record.logprob, 0) / run.length
+      spans.push({
+        text: run.map((record) => record.token).join('').replace(/\s+/gu, ' ').trim(),
+        sentence,
+        sentenceIndex,
+        tokenStart: globalIndex + runStart,
+        tokenEnd: globalIndex + runEnd,
+        contentTokenCount: contentCount,
+        meanLogprob: Number(meanLogprob.toFixed(4)),
+        threshold: Number(threshold.toFixed(4)),
+        thresholdBasis: `Selected-token logprob in the top ${Math.round(percentile * 100)}% most predictable content tokens for this passage.`,
+        confidence: score?.signals.length && score.signals.length >= 2 ? 'high' : 'medium',
+      })
+      runStart = -1
+      runEnd = -1
+      contentCount = 0
+    }
+
+    for (let index = 0; index < records.length; index += 1) {
+      const record = records[index]!
+      const isHighSurpriseSignal = contentToken(record.token) && record.logprob >= threshold
+      if (isHighSurpriseSignal) {
+        if (runStart < 0) runStart = index
+        runEnd = index + 1
+        contentCount += 1
+        continue
+      }
+      if (runStart >= 0 && index - runEnd <= 2 && !/[.!?](?:["'”’\])]*)?\s*$/u.test(records[index - 1]?.token ?? '')) continue
+      flush()
+    }
+    flush()
+    globalIndex += records.length
+  }
+  return spans
 }
 
 function boundedOption(value: number | undefined, fallback: number, minimum: number, maximum: number): number {
@@ -361,7 +570,7 @@ export function evaluatePredictablePatterns(
     predictableSentenceCount: new Set(spans.map((span) => span.sentence)).size,
     density: sentences.length ? Math.min(1, new Set(spans.map((span) => span.sentence)).size / sentences.length) : 0,
     spans,
-    perplexity: {
+  perplexity: {
       status: 'unavailable',
       detail: 'Token log probabilities were not supplied by the configured endpoint; no perplexity score was inferred.',
     },
@@ -394,17 +603,45 @@ export function buildAutomaticProseRevisionPrompt(input: {
     ...input.deterministicChecks.filter(check => check.status !== 'pass').map(check => `${check.label}: ${check.detail}${check.evidence ? ` Evidence: ${check.evidence}` : ''}`),
     ...(input.modelReview?.findings ?? []).map(finding => `${finding.severity} ${finding.criterion}: ${finding.message}${finding.suggestion ? ` Suggestion: ${finding.suggestion}` : ''}${finding.evidence ? ` Evidence: ${finding.evidence}` : ''}`),
     ...(input.predictablePattern?.spans ?? []).map(span => `${span.signal}: ${span.sentence} — ${span.detail}`),
+    ...(input.predictablePattern?.tokenSpans ?? []).map(span => `token_span: ${span.text} — ${span.thresholdBasis} Confidence: ${span.confidence}.`),
     ...(input.styleChecks?.checks ?? []).filter(check => check.status === 'warning').map(check => `${check.label}: ${check.detail}${check.evidence?.length ? ` Evidence: ${check.evidence.join(' | ')}` : ''}`),
   ]
   return [
     'Revise the complete manuscript passage using every applicable editorial finding below.',
+    'When token spans are supplied, make the smallest possible change to the flagged sentence or span. Do not alter text outside the flagged sentence or span unless another non-pattern finding independently requires it.',
     'Apply the findings automatically, but preserve the user request, story facts, point of view, tense, voice, intentional fragments, and all unaffected meaning.',
     'Do not add facts, remove necessary details, mention the evaluation, or claim anything about authorship detection.',
     'Return the complete revised passage only. If a finding is unsupported or would damage the prose, leave that portion unchanged.',
     `<user_request>\n${truncate(input.instruction, 4_000)}\n</user_request>`,
     `<findings>\n${actionable.length ? actionable.join('\n') : 'No actionable findings; return the draft unchanged.'}\n</findings>`,
+    `<token_spans>\n${(input.predictablePattern?.tokenSpans ?? []).map((span) => `${span.text} [sentence ${span.sentenceIndex}, tokens ${span.tokenStart}-${span.tokenEnd}, confidence ${span.confidence}]`).join('\n') || 'None'}\n</token_spans>`,
     `<original_draft>\n${truncate(input.draft, 40_000)}\n</original_draft>`,
   ].join('\n\n')
+}
+
+export function validateAutomaticRevision(input: {
+  original: string
+  revised: string
+  flaggedText?: string
+  flaggedSentence?: string
+  maxExpansionRatio?: number
+}): { valid: true } | { valid: false; reason: 'empty' | 'unchanged' | 'excessive_expansion' | 'wrapper' | 'missing_flagged_text' } {
+  const revised = input.revised.trim()
+  if (!revised) return { valid: false, reason: 'empty' }
+  if (revised === input.original.trim()) return { valid: false, reason: 'unchanged' }
+  if (revised.length > input.original.length * (input.maxExpansionRatio ?? 1.5) + 200) return { valid: false, reason: 'excessive_expansion' }
+  if (/^(?:```|here(?:'s| is)\b|(?:the )?(?:revised )?draft\s*:)/iu.test(revised)) return { valid: false, reason: 'wrapper' }
+  if (input.flaggedText && !input.original.includes(input.flaggedText)) return { valid: false, reason: 'missing_flagged_text' }
+  if (input.flaggedText && input.flaggedSentence) {
+    const targetStart = input.original.indexOf(input.flaggedSentence)
+    if (targetStart >= 0) {
+      const prefix = input.original.slice(0, targetStart)
+      const suffix = input.original.slice(targetStart + input.flaggedSentence.length)
+      if (prefix.length >= 20 && !revised.startsWith(prefix)) return { valid: false, reason: 'excessive_expansion' }
+      if (suffix.length >= 20 && !revised.endsWith(suffix)) return { valid: false, reason: 'excessive_expansion' }
+    }
+  }
+  return { valid: true }
 }
 
 export async function runBoundedPatternRewrite(input: {
@@ -629,7 +866,7 @@ function normalizeWritingModelReview(
         }
       })
     : []
-  const normalizedRecord = { ...record, criteria: normalizedCriteriaWithConfidence, findings }
+  const normalizedRecord: Record<string, unknown> = { ...record, criteria: normalizedCriteriaWithConfidence, findings }
   const clarification = normalizedRecord.clarification_needed
   const clarificationIsValid = clarification && typeof clarification === 'object' && !Array.isArray(clarification)
     && (clarification as Record<string, unknown>).needed === true

@@ -98,10 +98,12 @@ import {
   evaluateDraftDeterministically,
   evaluatePredictablePatterns,
   buildAutomaticProseRevisionPrompt,
+  validateAutomaticRevision,
   parseWritingModelReview,
   attachPerplexity,
   extractTokenLogprobs,
   extractTokenLogprobRecords,
+  scoreTextWithLogprobs,
 } from './writing-evaluation.server'
 import type {
   WritingEvaluationRecord,
@@ -142,7 +144,8 @@ function generationBudget(
 function messageChars(messages: ModelMessage[]): number {
   return messages.reduce((total, message) => {
     if (typeof message.content === 'string') return total + message.content.length
-    return total + message.content.reduce((length, part) => {
+    const contentParts = Array.isArray(message.content) ? (message.content as unknown[]) : []
+    return total + contentParts.reduce<number>((length, part) => {
       if (typeof part === 'string') return length + part.length
       if (part && typeof part === 'object' && 'text' in part && typeof part.text === 'string') return length + part.text.length
       return length
@@ -1257,8 +1260,9 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                 let styleChecks = payload.english_style_checker_enabled
                   ? checkEnglishStyle({ draft: finalOutput })
                   : null
-                let modelReview: WritingModelReview | null = null
-                let previousPatternScore: number | null = null
+                 let modelReview: WritingModelReview | null = null
+                 let previousPatternScore: number | null = null
+                 let revisedLogprobRecords: import('./writing-evaluation.server').TokenLogprob[] | null = null
                 const contextWindow = getActiveContextWindow(settings as never)
                 const evaluatorMaxTokens = contextWindow
                   ? Math.min(1800, Math.max(1000, Math.floor(contextWindow * 0.25)))
@@ -1328,10 +1332,11 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                     paragraphBefore: anchor.paragraphBefore,
                     paragraphAfter: anchor.paragraphAfter,
                   })
-                  predictablePattern = attachPerplexity(
-                    evaluatePredictablePatterns(finalOutput),
-                    revisionIterations === 0 ? (proseLogprobRecords ?? proseLogprobs) : null,
-                  )
+                   predictablePattern = attachPerplexity(
+                     evaluatePredictablePatterns(finalOutput),
+                     revisionIterations === 0 ? (proseLogprobRecords ?? proseLogprobs) : revisedLogprobRecords,
+                     revisionIterations === 0 ? {} : { scoreSource: revisedLogprobRecords ? 'fresh_revision' : 'unavailable' },
+                   )
                   styleChecks = payload.english_style_checker_enabled
                     ? checkEnglishStyle({ draft: finalOutput })
                     : null
@@ -1340,11 +1345,13 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                     ...deterministicChecks.filter(check => check.status !== 'pass'),
                     ...(modelReview?.findings.filter((finding) => finding.severity === 'warning') ?? []),
                     ...predictablePattern.spans,
+                    ...(predictablePattern.tokenSpans ?? []),
                     ...(styleChecks?.checks ?? []).filter(check => check.status === 'warning'),
                   ]
                   if (!actionableFindings.length || revisionIterations >= 3 || signal.aborted) break
-                  const patternScore = predictablePattern.spans.length + (predictablePattern.flaggedDensity ?? 0) * 12
-                  const nonPatternFindings = actionableFindings.length - predictablePattern.spans.length
+                   const patternFindingCount = predictablePattern.spans.length + (predictablePattern.tokenSpans?.length ?? 0)
+                   const patternScore = patternFindingCount + (predictablePattern.flaggedDensity ?? 0) * 12
+                   const nonPatternFindings = actionableFindings.length - patternFindingCount
                   if (previousPatternScore != null && predictablePattern.spans.length > 0 && nonPatternFindings === 0 && patternScore >= previousPatternScore) break
 
                    if (!agentConfig('write', 'rewriter').enabled) break
@@ -1377,16 +1384,31 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                     }),
                     abortSignal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
                   })
-                  const revised = revision.text.trim()
-                  send({
+                   const revised = revision.text.trim()
+                   const revisionGuard = validateAutomaticRevision({
+                     original: finalOutput,
+                     revised,
+                     flaggedText: predictablePattern.tokenSpans?.[0]?.text,
+                     flaggedSentence: predictablePattern.tokenSpans?.[0]?.sentence,
+                   })
+                   send({
                     status: 'subagent_completed',
                     subagent: activeRevisionSubagent,
-                    result: revised || 'No revision was applied.',
+                     result: revisionGuard.valid ? revised : `No revision was applied (${revisionGuard.reason}).`,
                     thinking: revision.reasoningText ?? '',
                   })
                   activeRevisionSubagent = null
-                  if (!revised || revised === finalOutput) break
-                  previousPatternScore = predictablePattern.spans.length + (predictablePattern.flaggedDensity ?? 0) * 12
+                   if (!revisionGuard.valid) break
+                   if (proseLogprobRecords !== null || proseLogprobs !== null) {
+                     revisedLogprobRecords = await scoreTextWithLogprobs({
+                       baseUrl: client.baseUrl,
+                       model: client.model,
+                       apiKey: client.apiKey,
+                       text: revised,
+                       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+                     })
+                   }
+                   previousPatternScore = patternScore
                   finalOutput = revised
                   revisionIterations += 1
                 }

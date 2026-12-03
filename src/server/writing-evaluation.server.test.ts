@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   buildWritingEvaluationPrompt,
   evaluateDraftDeterministically,
@@ -11,9 +11,12 @@ import {
   attachPerplexity,
   extractTokenLogprobs,
   extractTokenLogprobRecords,
+  validateAutomaticRevision,
+  scoreTextWithLogprobs,
 } from './writing-evaluation.server'
+import type { WritingModelReview } from '../lib/writingEvaluation'
 
-const validReview = {
+const validReview: WritingModelReview = {
   summary: 'The passage mostly follows the request.',
   criteria: [
     { id: 'instruction_adherence', score: 4, confidence: 'supported', rationale: 'The requested reconciliation occurs.' },
@@ -49,6 +52,31 @@ describe('writing evaluation', () => {
     expect(extractTokenLogprobRecords({ openai: { logprobs: 'malformed' } })).toBeNull()
   })
 
+  it('preserves top-token alternatives and reports optional distribution metrics', () => {
+    const result = attachPerplexity(evaluatePredictablePatterns('A vivid sentence appears.'), [
+      { token: 'A ', logprob: -0.1, topLogprobs: [{ token: 'A ', logprob: -0.1 }, { token: 'The ', logprob: -1 }] },
+      { token: 'vivid ', logprob: -0.2, topLogprobs: [{ token: 'vivid ', logprob: -0.2 }, { token: 'quiet ', logprob: -0.8 }] },
+      { token: 'sentence ', logprob: -0.3, topLogprobs: [{ token: 'sentence ', logprob: -0.3 }, { token: 'line ', logprob: -0.7 }] },
+      { token: 'appears.', logprob: -0.2, topLogprobs: [{ token: 'appears.', logprob: -0.2 }, { token: 'ends.', logprob: -0.8 }] },
+    ])
+    expect(result.distribution).toMatchObject({ tokenCount: 4 })
+    expect(result.perplexity).toMatchObject({ scoreSource: 'original_generation' })
+  })
+
+  it('scores revised text only when the endpoint exposes completion logprobs', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ choices: [{ logprobs: { content: [
+      { token: 'Revised ', logprob: -0.2 }, { token: 'text.', logprob: -0.3 },
+    ] } }] }), { status: 200 }))
+    await expect(scoreTextWithLogprobs({ baseUrl: 'http://mock.local/v1', model: 'mock', text: 'Revised text.', fetchImpl })).resolves.toEqual([
+      { token: 'Revised ', logprob: -0.2 }, { token: 'text.', logprob: -0.3 },
+    ])
+  })
+
+  it('returns unavailable scoring when the endpoint rejects completion logprobs', async () => {
+    const fetchImpl = vi.fn(async () => new Response('{}', { status: 400 }))
+    await expect(scoreTextWithLogprobs({ baseUrl: 'http://mock.local/v1', model: 'mock', text: 'Text.', fetchImpl })).resolves.toBeNull()
+  })
+
   it('attaches an available perplexity summary without changing the diagnostic', () => {
     const diagnostic = evaluatePredictablePatterns('The quiet room waited. The quiet room waited.')
     const result = attachPerplexity(diagnostic, [Math.log(0.5), Math.log(0.5)])
@@ -74,7 +102,8 @@ describe('writing evaluation', () => {
       'The API returned a JSON response with status 200. ',
       ...Array.from({ length: 12 }, () => 'The lantern burned steadily. '),
     ].flatMap((sentence) => sentence.trimEnd().split(/(?=\s)/u).map((token) => ({ token, logprob: Math.log(0.95) })))
-    const result = attachPerplexity(evaluatePredictablePatterns(records.map((record) => record.token).join('')), records, {
+    const base = evaluatePredictablePatterns(records.map((record) => record.token).join(''))
+    const result = attachPerplexity({ ...base, spans: [{ sentence: 'The old house seemed to hold its breath.', signal: 'low_perplexity', detail: 'supporting signal' }, { sentence: 'The old house seemed to hold its breath.', signal: 'low_density', detail: 'supporting signal' }] }, records, {
       minScoredTokens: 2,
       windowSize: 3,
       windowStdDev: 1,
@@ -118,6 +147,51 @@ describe('writing evaluation', () => {
     expect(result.sentenceScores).toHaveLength(6)
     expect(result.sentenceScores?.every((score) => score.sentence.endsWith('.') || score.sentence.endsWith('!'))).toBe(true)
     expect(result.sentenceScores?.filter((score) => score.signals.includes('low_perplexity')).length).toBe(6)
+  })
+
+  it('detects relative low-surprise content-token spans and reconstructs their text', () => {
+    const records = [
+      { token: 'The ', logprob: -2 },
+      { token: 'old ', logprob: -2 },
+      { token: 'house ', logprob: -2 },
+      { token: 'seemed ', logprob: -0.1 },
+      { token: 'to ', logprob: -0.1 },
+      { token: 'hold ', logprob: -0.1 },
+      { token: 'its ', logprob: -0.1 },
+      { token: 'breath. ', logprob: -0.1 },
+    ]
+    const result = attachPerplexity(evaluatePredictablePatterns(records.map((record) => record.token).join('')), records, {
+      minScoredTokens: 4,
+      tokenSpanMinContentTokens: 3,
+      tokenSpanMinRunTokens: 3,
+      tokenSpanPercentile: 0.25,
+    })
+
+    expect(result.tokenSpans).toEqual([
+      expect.objectContaining({
+        text: 'seemed to hold its breath.',
+        sentenceIndex: 0,
+        tokenStart: 3,
+        tokenEnd: 8,
+        contentTokenCount: 3,
+        thresholdBasis: expect.stringContaining('top 25%'),
+      }),
+    ])
+  })
+
+  it('does not produce token spans for excluded short dialogue', () => {
+    const records = [
+      { token: '"A ', logprob: -0.1 },
+      { token: 'quiet ', logprob: -0.1 },
+      { token: 'night." ', logprob: -0.1 },
+    ]
+    const result = attachPerplexity(evaluatePredictablePatterns(records.map((record) => record.token).join('')), records, {
+      minScoredTokens: 2,
+      tokenSpanMinContentTokens: 2,
+      tokenSpanMinRunTokens: 2,
+    })
+
+    expect(result.tokenSpans).toEqual([])
   })
 
   it('stops bounded rewrites when the diagnostic does not improve', async () => {
@@ -432,6 +506,33 @@ describe('writing evaluation', () => {
     expect(prompt).toContain('Clarify the subject.')
     expect(prompt).toContain('Check the transition.')
     expect(prompt).toContain('A word repeats.')
+  })
+
+  it('gives token spans explicit local revision boundaries', () => {
+    const prompt = buildAutomaticProseRevisionPrompt({
+      draft: 'The room seemed to hold its breath. The door opened.',
+      instruction: 'Write a quiet scene.',
+      modelReview: null,
+      deterministicChecks: [],
+      predictablePattern: {
+        ...evaluatePredictablePatterns('The room seemed to hold its breath. The door opened.'),
+        tokenSpans: [{
+          text: 'seemed to hold its breath.', sentence: 'The room seemed to hold its breath.', sentenceIndex: 0,
+          tokenStart: 1, tokenEnd: 6, contentTokenCount: 3, meanLogprob: -0.1, threshold: -0.2,
+          thresholdBasis: 'Relative passage threshold.', confidence: 'high',
+        }],
+      },
+      styleChecks: null,
+    })
+    expect(prompt).toContain('<token_spans>')
+    expect(prompt).toContain('Do not alter text outside the flagged sentence or span')
+    expect(prompt).toContain('seemed to hold its breath.')
+  })
+
+  it('rejects broad automatic revisions with a preservation guard', () => {
+    expect(validateAutomaticRevision({ original: 'A'.repeat(100), revised: 'B'.repeat(600), flaggedText: 'A' })).toMatchObject({ valid: false })
+    expect(validateAutomaticRevision({ original: 'The room waited.', revised: 'The room waited.', flaggedText: 'waited' })).toMatchObject({ valid: false, reason: 'unchanged' })
+    expect(validateAutomaticRevision({ original: 'The room waited.', revised: 'The room watched.', flaggedText: 'waited' })).toMatchObject({ valid: true })
   })
 
   it('calculates perplexity from token log probabilities without treating it as authorship evidence', () => {

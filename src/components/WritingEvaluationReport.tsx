@@ -63,6 +63,12 @@ export function WritingEvaluationReport(props: {
                 Perplexity: {predictablePattern.perplexity.status === 'available' && predictablePattern.perplexity.mean != null
                   ? predictablePattern.perplexity.mean
                   : 'unavailable — endpoint did not provide token log probabilities.'}
+                {predictablePattern.perplexity.scoreSource === 'unavailable' ? ' (not rescored after revision)' : ''}
+              </p>
+            )}
+            {predictablePattern.distribution && (
+              <p className="text-[var(--text-muted)]">
+                Optional token distribution: {predictablePattern.distribution.tokenCount} tokens scored; mean top probability {predictablePattern.distribution.meanTopProbability.toFixed(2)}.
               </p>
             )}
             {predictablePattern.spans.length > 0 && (
@@ -74,6 +80,15 @@ export function WritingEvaluationReport(props: {
                 ))}
               </ul>
             )}
+            {predictablePattern.tokenSpans?.length ? (
+              <ul className="mt-1 flex flex-col gap-1 text-[var(--text-muted)]">
+                {predictablePattern.tokenSpans.map((span, index) => (
+                  <li key={`token-span-${index}`}>
+                    <span className="font-medium">Local predictable span</span> · {span.text} · {span.confidence} confidence
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {predictablePattern.sentenceScores?.some((score) => score.signals.length > 0 && !score.excluded) && (
               <ul className="mt-1 flex flex-col gap-1 text-[var(--text-muted)]">
                 {predictablePattern.sentenceScores.filter((score) => score.signals.length > 0 && !score.excluded).slice(0, 8).map((score) => (

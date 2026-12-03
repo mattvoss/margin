@@ -59,4 +59,29 @@ describe('WritingEvaluationReport', () => {
       status: 'skipped', reason: 'disabled',
     }} />)).toContain('turned off')
   })
+
+  it('renders local predictable spans as advisory diagnostics', () => {
+    const html = renderToStaticMarkup(<WritingEvaluationReport evaluation={{
+      status: 'complete',
+      result: {
+        version: 1,
+        deterministicChecks: [],
+        modelReview: null,
+        predictablePattern: {
+          version: 1,
+          method: 'bounded_local_pattern_diagnostic',
+          disclaimer: 'This is a predictable-pattern diagnostic, not AI-authorship detection or a literary-quality score.',
+          sentenceCount: 1,
+          predictableSentenceCount: 1,
+          density: 1,
+          spans: [],
+          tokenSpans: [{ text: 'held its breath', sentence: 'The room held its breath.', sentenceIndex: 0, tokenStart: 2, tokenEnd: 5, contentTokenCount: 3, meanLogprob: -0.1, threshold: -0.2, thresholdBasis: 'Relative', confidence: 'high' }],
+          perplexity: { status: 'unavailable', scoreSource: 'unavailable', detail: 'Unavailable' },
+        },
+        styleChecks: null,
+      },
+    }} />)
+    expect(html).toContain('held its breath')
+    expect(html).toContain('not AI-authorship detection')
+  })
 })
