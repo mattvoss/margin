@@ -48,4 +48,16 @@ describe('composer serialization', () => {
       { type: 'mention', attrs: { id: 'drafts/notes.md', label: 'notes.md', kind: 'file', name: 'notes.md', path: 'drafts/notes.md' } },
     ])
   })
+
+  it('restores selection segments as selection-tag nodes', () => {
+    const selection = { text: 'A sentence', from: 3, to: 13 }
+    const content = promptSegmentsToTiptapContent([
+      { type: 'selection', selection },
+      { type: 'text', value: ' revise this' },
+    ])
+    expect(content.content?.[0]?.content).toEqual([
+      { type: 'selectionTag', attrs: selection },
+      { type: 'text', text: ' revise this' },
+    ])
+  })
 })

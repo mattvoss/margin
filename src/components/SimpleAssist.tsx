@@ -10,6 +10,11 @@ import { toast } from '../stores/toastStore'
 import { API_BASE, apiFetch } from '../lib/api'
 import { toDisplaySrc } from '../lib/media'
 import { streamSSE } from '../lib/stream-sse'
+import {
+  createPromptClipboardPayload,
+  encodePromptClipboardPayload,
+  PROMPT_CLIPBOARD_MIME,
+} from '../lib/promptClipboard'
 import { AgentQuestionnaire, type AgentQuestion } from './AgentQuestionnaire'
 import {
   initialAssistRunState,
@@ -262,10 +267,37 @@ export function SimpleAssist() {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [copiedResponseId, setCopiedResponseId] = useState<string | null>(null)
+  const activePromptSelectionRef = useRef<{ text: string; from: number; to: number } | null>(null)
 
-  const copyPromptText = async (textToCopy: string, id: string) => {
+  const copyPromptText = async (
+    textToCopy: string,
+    id: string,
+    options: { refFiles?: MentionTarget[]; selection?: { text: string; from: number; to: number } | null } = {},
+  ) => {
     try {
-      await navigator.clipboard.writeText(textToCopy)
+      const payload = createPromptClipboardPayload({
+        text: textToCopy,
+        refFiles: options.refFiles,
+        selection: options.selection,
+      })
+      const encoded = encodePromptClipboardPayload(payload)
+      const clipboardText = options.selection && !textToCopy.includes('@selection(')
+        ? `@selection(${formatCharacterCount(options.selection.text.length)}) ${textToCopy}`
+        : textToCopy
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
+        try {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              'text/plain': new Blob([clipboardText], { type: 'text/plain' }),
+              [PROMPT_CLIPBOARD_MIME]: new Blob([encoded], { type: 'application/json' }),
+            }),
+          ])
+        } catch {
+          await navigator.clipboard.writeText(clipboardText)
+        }
+      } else {
+        await navigator.clipboard.writeText(clipboardText)
+      }
       setCopiedId(id)
       setTimeout(() => setCopiedId(null), 2000)
     } catch (err) {
@@ -275,7 +307,12 @@ export function SimpleAssist() {
   }
 
   const handleCopyPrompt = async (log: SimpleLogEntry) => {
-    await copyPromptText(log.instruction || log.user_prompt || cleanUserPrompt(log), log.id)
+    const text = log.instruction || log.user_prompt || cleanUserPrompt(log)
+    const refFiles = (log.ref_files ?? []).filter((file) => file.name && file.path)
+    const selection = log.selected_text
+      ? { text: log.selected_text, from: 0, to: 0 }
+      : null
+    await copyPromptText(text, log.id, { refFiles, selection })
   }
 
   const handleCopyResponse = async (log: SimpleLogEntry) => {
@@ -521,7 +558,11 @@ export function SimpleAssist() {
   // in the prompt keep their place, and refs missing from the stored text are
   // prepended. Anything without a resolvable path stays plain text rather than
   // a chip that tags nothing. Any pending editor-selection chip is kept.
-  const restorePromptToInput = (textToUse: string, attached: MentionTarget[]) => {
+  const restorePromptToInput = (
+    textToUse: string,
+    attached: MentionTarget[],
+    selection: { text: string; from: number; to: number } | null = null,
+  ) => {
     try {
       // Attached references win over workspace files: they preserve the exact
       // paths that were tagged when the prompt was sent.
@@ -530,7 +571,7 @@ export function SimpleAssist() {
         path: file.path,
       }))
 
-      const segments = restorePromptMentions(textToUse, attached, workspaceFiles)
+      const segments = restorePromptMentions(textToUse, attached, workspaceFiles, selection)
       inputRef.current?.setContent(promptSegmentsToTiptapContent(segments))
       inputRef.current?.focus()
       setInstructionText(textToUse)
@@ -546,7 +587,11 @@ export function SimpleAssist() {
         ? [{ name: file.name, path: file.path }]
         : [],
     )
-    restorePromptToInput(log.instruction || log.user_prompt || cleanUserPrompt(log), attached)
+    restorePromptToInput(
+      log.instruction || log.user_prompt || cleanUserPrompt(log),
+      attached,
+      log.selected_text ? { text: log.selected_text, from: 0, to: 0 } : null,
+    )
   }
 
   const activePromptId = `${activeSessionId}:active-user`
@@ -554,6 +599,7 @@ export function SimpleAssist() {
     restorePromptToInput(
       activeInstruction,
       activeRefFiles.map((file) => ({ name: file.name, path: file.path })),
+      activePromptSelectionRef.current,
     )
   }
 
@@ -879,6 +925,7 @@ export function SimpleAssist() {
     }
     setActiveToolRows([])
     setActiveInstruction(currentInstruction)
+    activePromptSelectionRef.current = domSelection
     const currentRefFiles = Array.from(new Set(refPaths))
       .map(path => openedFiles.find(f => f.path === path))
       .filter((f): f is FileEntry => !!f)
@@ -1245,10 +1292,11 @@ export function SimpleAssist() {
       setPlannerContextFiles([])
       setActiveHarness('none')
       if (!wasAbortedRef.current && mode !== 'write') {
-      setStreamingThinkingText('')
-      setStreamingChatText('')
+        setStreamingThinkingText('')
+        setStreamingChatText('')
         setActiveInstruction('')
         setActiveRefFiles([])
+        activePromptSelectionRef.current = null
       }
     }
   }
@@ -1276,6 +1324,7 @@ export function SimpleAssist() {
     dispatchAssistRun({ type: 'run_started', mode: 'chat', runId: activeSessionId, model: settings?.active_endpoint ? settings.endpoints[settings.active_endpoint]?.model : undefined })
     setActiveToolRows([])
     setActiveInstruction(currentInstruction)
+    activePromptSelectionRef.current = domSelection
     const currentRefFiles = Array.from(new Set(refPaths))
       .map(path => openedFiles.find(f => f.path === path))
       .filter((f): f is FileEntry => !!f)
@@ -1419,6 +1468,7 @@ export function SimpleAssist() {
       if (!wasAbortedRef.current) {
         setActiveInstruction('')
         setActiveRefFiles([])
+        activePromptSelectionRef.current = null
       }
     }
   }
@@ -1499,6 +1549,10 @@ export function SimpleAssist() {
                setComposerOutput(output)
                setInstructionText(output.text)
                if (pendingEditSelection && !output.selection) setPendingEditSelection(null)
+             }}
+             onPromptPaste={(payload) => {
+               restorePromptToInput(payload.text, payload.refFiles, payload.selection)
+               return true
              }}
             onSubmit={() => { if (instructionText && !isWorking) void (mode === 'chat' ? handleChat() : handleEdit()) }}
              getMentionItems={(query) => mentionItems.filter((item) => `${item.id} ${item.label} ${item.kind === 'file' ? `${item.name} ${item.path}` : item.description ?? ''}`.toLowerCase().includes(query.toLowerCase()))}
@@ -2287,7 +2341,10 @@ export function SimpleAssist() {
                                 <Button
                                   variant="ghost"
                                   size="icon-sm"
-                                  onClick={() => void copyPromptText(activeInstruction, activePromptId)}
+                                   onClick={() => void copyPromptText(activeInstruction, activePromptId, {
+                                     refFiles: activeRefFiles.map((file) => ({ name: file.name, path: file.path })),
+                                     selection: activePromptSelectionRef.current,
+                                   })}
                                   aria-label="Copy prompt"
                                 >
                                   {copiedId === activePromptId

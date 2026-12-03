@@ -43,6 +43,7 @@ export function promptSegmentsToTiptapContent(segments: PromptSegment[]): JSONCo
       type: 'paragraph',
       content: segments.flatMap((segment): JSONContent[] => {
         if (segment.type === 'text') return segment.value ? [{ type: 'text', text: segment.value }] : []
+        if (segment.type === 'selection') return [{ type: 'selectionTag', attrs: segment.selection }]
         return [{
           type: 'mention',
           attrs: {

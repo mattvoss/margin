@@ -7,6 +7,11 @@ import { SelectionTag } from './selectionTag'
 import type { ComposerMention, ComposerOutput } from './types'
 import { serializeComposerContent } from './serialization'
 import { adjacentMentionDeletion } from './mentionDeletion'
+import {
+  decodePromptClipboardPayload,
+  PROMPT_CLIPBOARD_MIME,
+  type PromptClipboardPayload,
+} from '../../lib/promptClipboard'
 
 export interface TiptapComposerHandle {
   clear: () => void
@@ -29,6 +34,7 @@ interface TiptapComposerProps {
   className?: string
   autoFocus?: boolean
   onFocus?: () => void
+  onPromptPaste?: (payload: PromptClipboardPayload) => boolean | void
 }
 
 export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerProps>(({ 
@@ -45,11 +51,12 @@ export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerPro
   className = '',
   autoFocus = false,
   onFocus,
+  onPromptPaste,
 }, ref) => {
   const lastExternalValue = useRef(value)
   const suggestionOpen = useRef(false)
-  const callbacks = useRef({ getMentionItems, onMentionSelected, onFocus })
-  callbacks.current = { getMentionItems, onMentionSelected, onFocus }
+  const callbacks = useRef({ getMentionItems, onMentionSelected, onFocus, onPromptPaste })
+  callbacks.current = { getMentionItems, onMentionSelected, onFocus, onPromptPaste }
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ heading: false, blockquote: false, codeBlock: false, horizontalRule: false, bulletList: false, orderedList: false, listItem: false }),
@@ -95,6 +102,13 @@ export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerPro
         return false
       },
       handlePaste: (view, event) => {
+        const encoded = event.clipboardData?.getData(PROMPT_CLIPBOARD_MIME)
+        if (encoded) {
+          const payload = decodePromptClipboardPayload(encoded)
+          if (payload && callbacks.current.onPromptPaste) {
+            if (callbacks.current.onPromptPaste(payload) !== false) return true
+          }
+        }
         const text = event.clipboardData?.getData('text/plain')
         if (text == null) return false
         view.dispatch(view.state.tr.insertText(text))

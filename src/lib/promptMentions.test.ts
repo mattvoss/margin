@@ -195,4 +195,20 @@ describe('restorePromptMentions', () => {
       { type: 'mention', target: notes },
     ])
   })
+
+  it('restores a selection token as a selection chip when metadata is available', () => {
+    const selection = { text: 'Selected passage', from: 4, to: 20 }
+    expect(restorePromptMentions('@selection(16 ch) revise this', [], [], selection)).toEqual([
+      { type: 'selection', selection },
+      { type: 'text', value: ' revise this' },
+    ])
+  })
+
+  it('restores a stored selection even when its plain-text marker is missing', () => {
+    const selection = { text: 'Selected passage', from: 0, to: 16 }
+    expect(restorePromptMentions('revise this', [], [], selection)).toEqual([
+      { type: 'selection', selection },
+      { type: 'text', value: ' revise this' },
+    ])
+  })
 })

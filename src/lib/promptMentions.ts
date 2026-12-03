@@ -19,12 +19,20 @@ export interface MentionTarget {
   path: string
 }
 
+export interface PromptSelection {
+  text: string
+  from: number
+  to: number
+}
+
 export type PromptSegment =
   | { type: 'text'; value: string }
   | { type: 'mention'; target: MentionTarget }
+  | { type: 'selection'; selection: PromptSelection }
 
-/** `@selection(1,234 ch)` — offsets live in the editor, so they can't be restored. */
-const SELECTION_TOKEN = /[ \t]*@selection\([^)]*\)[ \t]*/g
+/** `@selection(1,234 ch)` marks a structured editor-selection chip. */
+const SELECTION_TOKEN = /@selection\([^)]*\)/g
+const SELECTION_MARKER = '\u0000'
 
 /**
  * Register names and paths in order. The first target for an alias wins, so
@@ -54,35 +62,53 @@ function buildPromptAliases(targets: MentionTarget[]): MentionAlias[] {
 export function splitPromptMentions(
   text: string,
   targets: MentionTarget[],
+  selection?: PromptSelection | null,
 ): PromptSegment[] {
-  // Selection chips can't be rebuilt (no editor offsets in the log) and the
-  // backend strips the token anyway — drop it instead of leaving dead text.
+  // Keep the marker long enough to rebuild a structured selection chip when
+  // the caller has the selected text. Without metadata, remove the marker.
   const cleaned = text
-    .replace(SELECTION_TOKEN, ' ')
+    .replace(SELECTION_TOKEN, selection ? SELECTION_MARKER : ' ')
     .replace(/[ \t]{2,}/g, ' ')
     .trim()
 
+  const appendText = (segments: PromptSegment[], value: string) => {
+    if (!value) return
+    let start = 0
+    let markerIndex = value.indexOf(SELECTION_MARKER)
+    while (markerIndex !== -1) {
+      if (markerIndex > start) segments.push({ type: 'text', value: value.slice(start, markerIndex) })
+      if (selection) segments.push({ type: 'selection', selection })
+      start = markerIndex + SELECTION_MARKER.length
+      markerIndex = value.indexOf(SELECTION_MARKER, start)
+    }
+    if (start < value.length) segments.push({ type: 'text', value: value.slice(start) })
+  }
+
   const aliases = buildPromptAliases(targets)
   if (aliases.length === 0) {
-    return cleaned ? [{ type: 'text', value: cleaned }] : []
+    const segments: PromptSegment[] = []
+    appendText(segments, cleaned)
+    return segments
   }
 
   const matches = createMentionMatcher(aliases).findRanges(cleaned)
   if (matches.length === 0) {
-    return cleaned ? [{ type: 'text', value: cleaned }] : []
+    const segments: PromptSegment[] = []
+    appendText(segments, cleaned)
+    return segments
   }
 
   const segments: PromptSegment[] = []
   let lastIndex = 0
   for (const match of matches) {
     if (match.from > lastIndex) {
-      segments.push({ type: 'text', value: cleaned.slice(lastIndex, match.from) })
+      appendText(segments, cleaned.slice(lastIndex, match.from))
     }
     segments.push({ type: 'mention', target: match.target })
     lastIndex = match.to
   }
   if (lastIndex < cleaned.length) {
-    segments.push({ type: 'text', value: cleaned.slice(lastIndex) })
+    appendText(segments, cleaned.slice(lastIndex))
   }
   return segments
 }
@@ -100,8 +126,20 @@ export function restorePromptMentions(
   text: string,
   attached: MentionTarget[],
   targets: MentionTarget[] = [],
+  selection?: PromptSelection | null,
 ): PromptSegment[] {
-  const segments = splitPromptMentions(text, [...attached, ...targets])
+  const segments = splitPromptMentions(text, [...attached, ...targets], selection)
+
+  // Older logs may not contain the marker in `instruction`; preserve their
+  // selection as a chip at the front rather than silently dropping it.
+  if (selection && !segments.some((segment) => segment.type === 'selection')) {
+    segments.unshift({ type: 'selection', selection })
+    if (segments.length > 1 && segments[1]?.type === 'text') {
+      segments[1].value = ` ${segments[1].value}`
+    } else if (segments.length > 1) {
+      segments.splice(1, 0, { type: 'text', value: ' ' })
+    }
+  }
 
   const matched = new Set<string>()
   for (const segment of segments) {
