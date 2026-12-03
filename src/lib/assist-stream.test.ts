@@ -1,7 +1,35 @@
 import { describe, expect, it } from 'vitest'
-import { initialAssistRunState, reduceAssistStream } from './assist-stream'
+import {
+  initialAssistRunState,
+  reduceAssistStream,
+  shouldRenderActiveAssistRun,
+  shouldRenderAssistStageResult,
+} from './assist-stream'
 
 describe('reduceAssistStream', () => {
+  it('hides the transient run after the persisted response completes', () => {
+    expect(shouldRenderActiveAssistRun({
+      isWorking: false,
+      complete: true,
+      stageCount: 1,
+      streamingText: 'The answer.',
+    })).toBe(false)
+
+    expect(shouldRenderActiveAssistRun({
+      isWorking: true,
+      complete: false,
+      stageCount: 1,
+      streamingText: 'The answer.',
+    })).toBe(true)
+  })
+
+  it('does not repeat final chat or prose in the activity trace result', () => {
+    expect(shouldRenderAssistStageResult('chat')).toBe(false)
+    expect(shouldRenderAssistStageResult('prose')).toBe(false)
+    expect(shouldRenderAssistStageResult('response')).toBe(false)
+    expect(shouldRenderAssistStageResult('planner')).toBe(true)
+  })
+
   it('retains independent reasoning and output for multiple stages', () => {
     let state = reduceAssistStream(initialAssistRunState, { type: 'run_started', mode: 'write', runId: 'run-1' })
     state = reduceAssistStream(state, { type: 'stage_started', stage: 'plan', label: 'Plan' })

@@ -50,6 +50,23 @@ export interface AssistRunState {
   complete: boolean
 }
 
+/** The persisted log replaces the transient run once completion is received. */
+export function shouldRenderActiveAssistRun(input: {
+  isWorking: boolean
+  complete: boolean
+  stageCount: number
+  streamingText: string
+}): boolean {
+  return !input.complete && (
+    input.isWorking || input.stageCount > 0 || Boolean(input.streamingText)
+  )
+}
+
+/** Streamed/final chat and prose output have their own response block. */
+export function shouldRenderAssistStageResult(stageId: string): boolean {
+  return stageId !== 'chat' && stageId !== 'prose' && stageId !== 'response'
+}
+
 export const initialAssistRunState: AssistRunState = {
   runId: null,
   mode: null,
@@ -153,7 +170,14 @@ export function reduceAssistStream(
       return { ...state, finalOutput: event.output, finalReasoning: event.reasoning ?? state.finalReasoning, complete: true }
     case 'failed': {
       const stages = event.stage
-        ? { ...state.stages, [event.stage]: { ...ensureStage(state, event.stage), status: 'failed', error: event.message } }
+        ? {
+            ...state.stages,
+            [event.stage]: {
+              ...ensureStage(state, event.stage),
+              status: 'failed' as const,
+              error: event.message,
+            },
+          }
         : state.stages
       return { ...state, stages, error: event.message, complete: true }
     }

@@ -11,7 +11,12 @@ import { API_BASE, apiFetch } from '../lib/api'
 import { toDisplaySrc } from '../lib/media'
 import { streamSSE } from '../lib/stream-sse'
 import { AgentQuestionnaire, type AgentQuestion } from './AgentQuestionnaire'
-import { initialAssistRunState, reduceAssistStream } from '../lib/assist-stream'
+import {
+  initialAssistRunState,
+  reduceAssistStream,
+  shouldRenderActiveAssistRun,
+  shouldRenderAssistStageResult,
+} from '../lib/assist-stream'
 import { applyHarnessResult } from '../lib/applyHarnessResult'
 import { scheduleFileRefresh } from '../lib/refreshFiles'
 import { restorePromptMentions, type MentionTarget } from '../lib/promptMentions'
@@ -2249,7 +2254,12 @@ export function SimpleAssist() {
                 )
               })}
 
-              {((isWorking && activeInstruction) || assistRun.stageOrder.length > 0 || !!streamingChatText) && (
+               {shouldRenderActiveAssistRun({
+                 isWorking,
+                 complete: assistRun.complete,
+                 stageCount: assistRun.stageOrder.length,
+                 streamingText: streamingChatText,
+               }) && (
                 <>
                   {activeInstruction && (
                     <MessageScrollerItem messageId={activePromptId} scrollAnchor>
@@ -2361,7 +2371,7 @@ export function SimpleAssist() {
                                 task={stage.task}
                                 thinking={stage.reasoning}
                                 steps={stage.tools}
-                                result={result}
+                                 result={shouldRenderAssistStageResult(stageId) ? result : undefined}
                               />
                             )
                           })}
