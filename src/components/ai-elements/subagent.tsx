@@ -47,6 +47,8 @@ export function Subagent({
   const failed = status === 'failed'
   const complete = status === 'completed'
   const stopped = status === 'cancelled'
+
+  const isOpen = open ?? (complete ? false : true)
   const line = (
     <TraceLine
       status={failed ? 'error' : running ? 'running' : status === 'pending' ? 'pending' : undefined}
@@ -74,7 +76,7 @@ export function Subagent({
 
   return (
     <Trace>
-      <TraceCollapsible open={open ?? true} onOpenChange={setOpen}>
+      <TraceCollapsible open={running ? true : isOpen} onOpenChange={setOpen}>
         <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
         <TraceCollapsibleContent keepMounted className="flex flex-col gap-2 pl-5 text-[11px]">
           {(model || steps.length > 0) && (

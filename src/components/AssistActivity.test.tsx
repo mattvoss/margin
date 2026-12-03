@@ -68,4 +68,12 @@ describe('SimpleAssist AI activity elements', () => {
     expect(markup).toContain('aria-expanded="true"')
     expect(markup).toContain('Checking continuity.')
   })
+
+  it('renders completed subagents collapsed by default', () => {
+    const markup = renderToStaticMarkup(
+      <Subagent name="Editing" status="completed" result="The revised passage." />,
+    )
+    expect(markup).toContain('Ran Editing subagent')
+    expect(markup).toContain('aria-expanded="false"')
+  })
 })
