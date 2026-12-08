@@ -10,6 +10,12 @@ import {
   type PostProcessingSettings,
   type PostProcessPreset,
 } from '../../lib/postProcessing'
+import {
+  activeBannedPhraseRules,
+  BUILTIN_BANNED_RULES,
+  normalizeBannedPhraseSettings,
+  type BannedPhraseMatchType,
+} from '../../lib/bannedPhrases'
 import { FilterSection, Row, SectionCard, SectionLabel, Toggle } from './shared'
 import { ThemedSelect } from '../ui/themed-select'
 
@@ -25,6 +31,7 @@ export function PostProcessingSettings({
   const config = normalizePostProcessing(settings.post_processing)
   const preset = activePostProcessPreset(config)
   const enabled = enabledPostProcessPasses(config)
+  const banned = normalizeBannedPhraseSettings(settings.banned_phrases)
 
   const save = (next: PostProcessingSettings) => {
     void updateSettings({ post_processing: next })
@@ -61,6 +68,28 @@ export function PostProcessingSettings({
       const [item] = passes.splice(index, 1)
       passes.splice(target, 0, item)
       return { ...p, passes }
+    })
+  }
+
+  const saveBanned = (next: typeof banned) => void updateSettings({ banned_phrases: next })
+  const toggleBuiltin = (id: string, checked: boolean) => {
+    const disabled = new Set(banned.disabledBuiltins)
+    if (checked) disabled.delete(id)
+    else disabled.add(id)
+    saveBanned({ ...banned, disabledBuiltins: [...disabled] })
+  }
+  const addCustomRule = (text: string, matchType: BannedPhraseMatchType) => {
+    const trimmed = text.trim()
+    if (!trimmed) return
+    saveBanned({
+      ...banned,
+      customRules: [...banned.customRules, {
+        id: `custom-${Date.now().toString(36)}`,
+        text: trimmed,
+        matchType,
+        enabled: true,
+        source: 'custom',
+      }],
     })
   }
 
@@ -225,7 +254,82 @@ export function PostProcessingSettings({
           </div>
         </section>
       </FilterSection>
+
+      <FilterSection query={query} keywords="banned forbidden cliché phrase word slop sentence rewrite">
+        <BannedPhraseSettingsSection
+          settings={banned}
+          onSave={saveBanned}
+          onToggleBuiltin={toggleBuiltin}
+          onAddCustom={addCustomRule}
+        />
+      </FilterSection>
     </div>
+  )
+}
+
+function BannedPhraseSettingsSection({
+  settings,
+  onSave,
+  onToggleBuiltin,
+  onAddCustom,
+}: {
+  settings: ReturnType<typeof normalizeBannedPhraseSettings>
+  onSave: (next: ReturnType<typeof normalizeBannedPhraseSettings>) => void
+  onToggleBuiltin: (id: string, checked: boolean) => void
+  onAddCustom: (text: string, matchType: BannedPhraseMatchType) => void
+}) {
+  const [search, setSearch] = useState('')
+  const [customText, setCustomText] = useState('')
+  const [customType, setCustomType] = useState<BannedPhraseMatchType>('phrase')
+  const disabled = new Set(settings.disabledBuiltins)
+  const activeCount = activeBannedPhraseRules(settings).length
+  const visible = BUILTIN_BANNED_RULES.filter((rule) => rule.text.toLowerCase().includes(search.trim().toLowerCase()))
+
+  return (
+    <section>
+      <SectionLabel description="Warns about predictable words and phrases in generated output. Rewrites are always user-triggered and target one sentence where possible.">
+        Banned phrases
+      </SectionLabel>
+      <SectionCard>
+        <Row
+          label="Enable phrase warnings"
+          description={`${activeCount} active rules. Broad single-word rules ship disabled to avoid false positives.`}
+          control={<Toggle checked={settings.enabled} label="Enable banned phrase warnings" onChange={(enabled) => onSave({ ...settings, enabled })} />}
+        />
+        <div className="px-3.5 py-3 border-t border-[var(--border-subtle)]">
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <label className="text-[12px] text-[var(--text-secondary)]" htmlFor="banned-phrase-search">Built-in rules</label>
+            <input id="banned-phrase-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search rules" className="w-44 border border-[var(--border-subtle)] rounded-[8px] px-2 py-1 text-[11px] bg-[var(--bg-input)] text-[var(--text)] outline-none" />
+          </div>
+          <div className="max-h-52 overflow-y-auto flex flex-col gap-1 pr-1">
+            {visible.map((rule) => (
+              <label key={rule.id} className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                <input type="checkbox" checked={!disabled.has(rule.id)} onChange={(event) => onToggleBuiltin(rule.id, event.target.checked)} />
+                <span className="truncate">{rule.text}</span>
+                <span className="ml-auto shrink-0 text-[9px] text-[var(--text-muted)]">{rule.matchType}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <div className="px-3.5 py-3 border-t border-[var(--border-subtle)]">
+          <div className="text-[12px] text-[var(--text-secondary)] mb-2">Custom rules</div>
+          <div className="flex gap-2">
+            <input value={customText} onChange={(event) => setCustomText(event.target.value)} placeholder="Add a word or phrase" className="min-w-0 flex-1 border border-[var(--border-subtle)] rounded-[8px] px-2 py-1.5 text-[11px] bg-[var(--bg-input)] text-[var(--text)] outline-none" />
+            <select value={customType} onChange={(event) => setCustomType(event.target.value as BannedPhraseMatchType)} className="w-24 border border-[var(--border-subtle)] rounded-[8px] px-1 text-[11px] bg-[var(--bg-input)] text-[var(--text)]">
+              <option value="phrase">Phrase</option><option value="word">Word</option><option value="fragment">Fragment</option>
+            </select>
+            <button type="button" onClick={() => { onAddCustom(customText, customType); setCustomText('') }} className="rounded-[8px] px-2.5 text-[11px] bg-[var(--accent-brown)] text-white cursor-pointer">Add</button>
+          </div>
+          {settings.customRules.length > 0 && <div className="mt-2 flex flex-col gap-1">
+            {settings.customRules.map((rule) => <div key={rule.id} className="flex items-center gap-2 text-[11px]">
+              <Toggle checked={rule.enabled} label={`Enable ${rule.text}`} onChange={(enabled) => onSave({ ...settings, customRules: settings.customRules.map((item) => item.id === rule.id ? { ...item, enabled } : item) })} />
+              <span className="truncate flex-1">{rule.text}</span><span className="text-[9px] text-[var(--text-muted)]">{rule.matchType}</span>
+              <button type="button" onClick={() => onSave({ ...settings, customRules: settings.customRules.filter((item) => item.id !== rule.id) })} className="text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer" aria-label={`Remove ${rule.text}`}>×</button>
+            </div>)}
+          </div>}
+        </div>
+      </SectionCard>
+    </section>
   )
 }
 

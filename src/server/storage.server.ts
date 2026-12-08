@@ -104,6 +104,7 @@ import {
 } from './env.server.js';
 import { CLIENT_ONLY_KEYS, CLIENT_SETTINGS_HEADER } from '../lib/settingsScope';
 import { createDefaultPostProcessing } from '../lib/postProcessing';
+import { createDefaultBannedPhraseSettings } from '../lib/bannedPhrases';
 import { defaultAgentSettings } from '../lib/agents';
 
 // ---------------------------------------------------------------------------
@@ -343,6 +344,7 @@ export function defaultSettings(): Settings {
     english_style_checker_enabled: false,
     history_turns: 5,
     post_processing: createDefaultPostProcessing(),
+    banned_phrases: createDefaultBannedPhraseSettings(),
     agents: defaultAgentSettings(),
     image_endpoints: {},
     active_image_endpoint: null,

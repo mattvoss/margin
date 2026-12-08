@@ -111,6 +111,7 @@ export interface SimpleAssistRequest {
   /** Legacy compatibility flag; predictable-pattern revisions are automatic. */
   rewrite_predictable_patterns?: boolean
   english_style_checker_enabled?: boolean
+  banned_phrase_settings?: Record<string, unknown>
   show_logprobs?: boolean
 }
 

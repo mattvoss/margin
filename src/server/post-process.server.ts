@@ -22,6 +22,12 @@ import {
   type PostProcessPass,
   type PostProcessingSettings,
 } from '../lib/postProcessing'
+import {
+  activeBannedPhraseRules,
+  findBannedPhraseMatches,
+  normalizeBannedPhraseSettings,
+  type BannedPhraseMatch,
+} from '../lib/bannedPhrases'
 import { changedHunks, splitParas, type TextHunk } from '../lib/textDiff'
 import {
   injectPinnedRefFiles,
@@ -145,6 +151,12 @@ export interface PostProcessResult {
    *  output; harness runs collect snapshots per processed hunk. */
   snapshots: string[]
   passes: PostProcessPassResult[]
+  banned_matches: BannedPhraseMatch[]
+}
+
+export interface BannedPhraseRewriteInput extends PostProcessContext {
+  text: string
+  ruleIds: string[]
 }
 
 export interface RunPostProcessInput extends PostProcessContext {
@@ -340,6 +352,7 @@ function skippedResult(
     reason,
     snapshots: [original],
     passes: [],
+    banned_matches: [],
   }
 }
 
@@ -353,22 +366,35 @@ export async function runPostProcessPipeline(
 ): Promise<PostProcessResult> {
   const original = input.text
   const source = input.mode
+  const bannedSettings = normalizeBannedPhraseSettings(
+    (input.settings as Record<string, unknown>).banned_phrases,
+  )
+  const bannedRules = bannedSettings.enabled ? activeBannedPhraseRules(bannedSettings) : []
+  const bannedMatches = bannedRules.length > 0 ? findBannedPhraseMatches(original, bannedRules) : []
   const config: PostProcessingSettings = normalizePostProcessing(
     input.settings.post_processing,
   )
 
   if (!postProcessingForMode(config, source)) {
-    return skippedResult(original, 'disabled', source, input.onEvent)
+    const result = skippedResult(original, 'disabled', source, input.onEvent)
+    result.banned_matches = bannedMatches
+    return result
   }
   const passes = enabledPostProcessPasses(config)
   if (passes.length === 0) {
-    return skippedResult(original, 'no_passes', source, input.onEvent)
+    const result = skippedResult(original, 'no_passes', source, input.onEvent)
+    result.banned_matches = bannedMatches
+    return result
   }
   if (original.trim().length < config.min_chars) {
-    return skippedResult(original, 'min_chars', source, input.onEvent)
+    const result = skippedResult(original, 'min_chars', source, input.onEvent)
+    result.banned_matches = bannedMatches
+    return result
   }
   if (input.signal?.aborted) {
-    return skippedResult(original, 'aborted', source, input.onEvent)
+    const result = skippedResult(original, 'aborted', source, input.onEvent)
+    result.banned_matches = bannedMatches
+    return result
   }
 
   input.onEvent?.({ type: 'start', source, total: passes.length })
@@ -533,6 +559,7 @@ export async function runPostProcessPipeline(
     skipped: false,
     snapshots,
     passes: results,
+    banned_matches: bannedRules.length > 0 ? findBannedPhraseMatches(text, bannedRules) : [],
   }
 }
 
@@ -581,6 +608,54 @@ export async function runSinglePostProcessPass(
   })
 }
 
+/** Rewrite one sentence using only the selected active banned-phrase rules. */
+export async function runBannedPhraseRewrite(
+  input: BannedPhraseRewriteInput,
+): Promise<PostProcessResult> {
+  const banned = normalizeBannedPhraseSettings(
+    (input.settings as Record<string, unknown>).banned_phrases,
+  )
+  const rules = activeBannedPhraseRules(banned).filter((rule) => input.ruleIds.includes(rule.id))
+  const prompt = `Rewrite <text_to_transform> to remove these prohibited words or phrases: ${rules.map((rule) => JSON.stringify(rule.text)).join(', ')}.
+
+Preserve the sentence's meaning, facts, tense, point of view, dialogue intent, and approximate length. Do not add actions, imagery, explanations, or new story content. Do not continue the passage. Return only the revised sentence.`
+  const config = normalizePostProcessing(input.settings.post_processing)
+  const singleConfig: PostProcessingSettings = {
+    ...config,
+    enabled: true,
+    apply_to_edit: true,
+    min_chars: 0,
+    presets: [{
+      id: 'banned_phrase_rewrite',
+      name: 'Banned phrase rewrite',
+      passes: [{
+        id: 'banned_phrase_rewrite',
+        name: 'Rewrite sentence',
+        enabled: true,
+        prompt,
+        endpoint_id: null,
+        context_length: 0,
+        include_character: false,
+        include_scene: false,
+        include_pinned_refs: false,
+        include_document: false,
+        temperature: 0.25,
+        max_tokens: null,
+        disable_thinking: true,
+      }],
+    }],
+    active_preset: 'banned_phrase_rewrite',
+  }
+  if (!input.text.trim() || rules.length === 0) {
+    return { text: input.text, original: input.text, skipped: true, reason: 'no_rules', snapshots: [input.text], passes: [], banned_matches: [] }
+  }
+  return runPostProcessPipeline({
+    ...input,
+    mode: 'edit',
+    settings: { ...input.settings, post_processing: singleConfig },
+  })
+}
+
 /**
  * Post-process only the paragraph hunks a harness changed in the active file.
  * Processing runs in document order with an index offset so replacements do
@@ -597,18 +672,27 @@ export async function runHarnessPostProcess(
     skipped: true,
     snapshots: [],
     passes: [],
+    banned_matches: [],
     hunks: 0,
     skippedHunks: 0,
   }
 
+  const bannedSettings = normalizeBannedPhraseSettings(
+    (input.settings as Record<string, unknown>).banned_phrases,
+  )
+  const bannedRules = bannedSettings.enabled ? activeBannedPhraseRules(bannedSettings) : []
+  const detectedBannedMatches = bannedRules.length
+    ? findBannedPhraseMatches(input.after, bannedRules)
+    : []
+
   if (!postProcessingForMode(config, 'harness')) {
-    return { ...empty, reason: 'disabled' }
+    return { ...empty, reason: 'disabled', banned_matches: detectedBannedMatches }
   }
   const passes = enabledPostProcessPasses(config)
-  if (passes.length === 0) return { ...empty, reason: 'no_passes' }
+  if (passes.length === 0) return { ...empty, reason: 'no_passes', banned_matches: detectedBannedMatches }
 
   const hunks = changedHunks(input.before, input.after)
-  if (hunks.length === 0) return { ...empty, reason: 'no_changes' }
+  if (hunks.length === 0) return { ...empty, reason: 'no_changes', banned_matches: detectedBannedMatches }
 
   const paragraphs = splitParas(input.after)
   const selected: Array<{ hunk: TextHunk; text: string }> = []
@@ -626,9 +710,9 @@ export async function runHarnessPostProcess(
     totalChars += hunkText.length
   }
   if (selected.length === 0) {
-    return { ...empty, reason: tooShort === hunks.length ? 'min_chars' : 'too_large' }
+    return { ...empty, reason: tooShort === hunks.length ? 'min_chars' : 'too_large', banned_matches: detectedBannedMatches }
   }
-  if (input.signal?.aborted) return { ...empty, reason: 'aborted' }
+  if (input.signal?.aborted) return { ...empty, reason: 'aborted', banned_matches: detectedBannedMatches }
 
   let logs = input.logs
   if (logs == null && passes.some((p) => p.include_scene && p.context_length > 0)) {
@@ -696,6 +780,7 @@ export async function runHarnessPostProcess(
     reason: processedHunks === 0 ? 'skipped' : undefined,
     snapshots,
     passes: passResults,
+    banned_matches: bannedRules.length ? findBannedPhraseMatches(processedHunks > 0 ? paragraphs.join('\n\n') : input.after, bannedRules) : [],
     hunks: processedHunks,
     skippedHunks,
   }

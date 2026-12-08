@@ -14,6 +14,7 @@
 
 import type { AppSettings } from '../stores/settingsStore'
 import { createDefaultPostProcessing } from './postProcessing'
+import { createDefaultBannedPhraseSettings } from './bannedPhrases'
 import { defaultAgentSettings } from './agents'
 
 /** Browser-owned keys. The server allowlists exactly these when it overlays
@@ -63,6 +64,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   workspace_profiles: [],
   history_turns: 5,
   post_processing: createDefaultPostProcessing(),
+  banned_phrases: createDefaultBannedPhraseSettings(),
   agents: defaultAgentSettings(),
   image_endpoints: {},
   active_image_endpoint: null,

@@ -2,7 +2,8 @@ import { createFileRoute } from '@tanstack/react-router'
 import { type AnchorContext } from '../server/assist.server'
 import { readCharacterState } from '../server/characters.server'
 import { err, errMsg, json, readJson } from '../server/http.server'
-import { runSinglePostProcessPass } from '../server/post-process.server'
+import { runBannedPhraseRewrite, runSinglePostProcessPass } from '../server/post-process.server'
+import { activeBannedPhraseRules, findBannedPhraseMatches, normalizeBannedPhraseSettings } from '../lib/bannedPhrases'
 import {
   readWorkspaceFile,
   requestSettings,
@@ -78,6 +79,43 @@ export const Route = createFileRoute('/api/assist/post-process')({
     handlers: {
       POST: async ({ request }) => {
         const body = await readJson(request)
+        const bannedRuleIds = Array.isArray(body.banned_phrase_ids)
+          ? body.banned_phrase_ids.filter((id): id is string => typeof id === 'string')
+          : []
+        if (bannedRuleIds.length > 0) {
+          const sentence = asString(body.sentence || body.text)
+          if (!sentence.trim()) return err(400, 'Missing sentence')
+          if (sentence.length > MAX_MANUAL_TEXT_CHARS) return err(413, 'Sentence is too large')
+          try {
+            const settings = await requestSettings(request)
+            const banned = normalizeBannedPhraseSettings((settings as Record<string, unknown>).banned_phrases)
+            const rules = activeBannedPhraseRules(banned).filter((rule) => bannedRuleIds.includes(rule.id))
+            const before = findBannedPhraseMatches(sentence, rules)
+            const result = await runBannedPhraseRewrite({
+              settings: settings as never,
+              workspaceDir: await requestWorkspaceDir(request),
+              sessionId: asString(body.session_id) || null,
+              characterMessage: null,
+              availableFiles: [],
+              readFile: async () => null,
+              defaultMaxTokens: null,
+              text: sentence,
+              ruleIds: rules.map((rule) => rule.id),
+              signal: request.signal,
+            })
+            const after = findBannedPhraseMatches(result.text, rules)
+            return json({
+              output: after.length === 0 ? result.text : sentence,
+              original: sentence,
+              applied: after.length === 0 && result.text !== sentence,
+              matches_before: before,
+              matches_after: after,
+              pass: result.passes[0] ?? null,
+            })
+          } catch (error) {
+            return err(500, errMsg(error))
+          }
+        }
         const passId = asString(body.pass_id).trim()
         const text = asString(body.text)
         if (!passId) return err(400, 'Missing pass_id')

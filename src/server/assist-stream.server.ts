@@ -62,6 +62,7 @@ import {
   type PostProcessGenerator,
 } from './post-process.server'
 import { enabledPostProcessPasses, normalizePostProcessing } from '../lib/postProcessing'
+import { type BannedPhraseMatch } from '../lib/bannedPhrases'
 import { expandMentionedFiles } from './mentions.server'
 import { createSceneDraftingAgent, createScenePlannerAgent } from './scene-agents.server'
 import {
@@ -344,6 +345,21 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             send({ status: 'post_processing_skipped', source: event.source, reason: event.reason })
           }
         }
+        const sendBannedMatches = (matches: BannedPhraseMatch[]) => {
+          if (matches.length > 0) {
+            send({
+              status: 'banned_phrase_detected',
+              matches: matches.map((match) => ({
+                rule_id: match.ruleId,
+                rule_text: match.ruleText,
+                matched_text: match.matchedText,
+                sentence: match.sentenceText,
+                sentence_start: match.sentenceStart,
+                sentence_end: match.sentenceEnd,
+              })),
+            })
+          }
+        }
         const generatePass: PostProcessGenerator = async (input) => {
           const passMaxTokens = input.maxTokens == null
             ? undefined
@@ -567,10 +583,12 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                   reason: harnessPost.reason ?? null,
                   hunks: harnessPost.hunks,
                   skipped_hunks: harnessPost.skippedHunks,
-                  passes: harnessPost.passes,
-                  snapshots: harnessPost.snapshots,
-                }
-              : null
+                   passes: harnessPost.passes,
+                   snapshots: harnessPost.snapshots,
+                   banned_matches: harnessPost.banned_matches,
+                 }
+               : null
+          if (harnessPost?.banned_matches?.length) sendBannedMatches(harnessPost.banned_matches)
           await saveSimpleAiLog({
             mode: isPlanner ? 'planner' : mode === 'chat' ? 'chat' : 'edit_write',
             session_id: payload.session_id,
@@ -2089,6 +2107,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               anchor: edit.anchor,
             })
             const finalOutput = post.text
+            sendBannedMatches(post.banned_matches)
             send({
               status: 'subagent_completed',
               subagent: 'writer',
@@ -2111,7 +2130,8 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                       skipped: post.skipped,
                       reason: post.reason ?? null,
                       passes: post.passes,
-                      snapshots: post.snapshots,
+                       snapshots: post.snapshots,
+                       banned_matches: post.banned_matches,
                     },
               instruction: payload.message,
               selected_text: payload.selected_text,
@@ -2158,6 +2178,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             anchor: chat.anchor,
           })
            const finalChat = post.text
+           sendBannedMatches(post.banned_matches)
           send({
             status: 'subagent_completed',
             subagent: 'chat',
@@ -2180,6 +2201,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                     reason: post.reason ?? null,
                     passes: post.passes,
                     snapshots: post.snapshots,
+                    banned_matches: post.banned_matches,
                   },
             instruction: payload.message,
             selected_text: payload.selected_text,

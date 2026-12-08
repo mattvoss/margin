@@ -36,6 +36,7 @@ import {
   normalizePostProcessing,
   type PostProcessPass,
 } from '../lib/postProcessing'
+import type { BannedPhraseMatch } from '../lib/bannedPhrases'
 import { ImageDetailPopup, type ImageLogEntry } from './ImageDetailPopup'
 import { AssistMarkdown } from './AssistMarkdown'
 import { WritingEvaluationReport } from './WritingEvaluationReport'
@@ -142,6 +143,7 @@ interface SimpleLogEntry {
   logprob_token_count?: number
   tool_calls?: Array<{ tool: string; detail: string }>
   writing_evaluation?: unknown
+  banned_matches?: BannedPhraseMatch[]
 }
 
 
@@ -261,6 +263,7 @@ export function SimpleAssist() {
   const questionnaireSubmittingRef = useRef(false)
   const [assistRun, dispatchAssistRun] = useReducer(reduceAssistStream, initialAssistRunState)
   const [runningPass, setRunningPass] = useState<{ logId: string; passId: string } | null>(null)
+  const [runningBannedRewrite, setRunningBannedRewrite] = useState<string | null>(null)
   const [instructionText, setInstructionText] = useState('')
   const [showLogprobs, setShowLogprobs] = useState(false)
   const [historyLogs, setHistoryLogs] = useState<SimpleLogEntry[]>([])
@@ -348,6 +351,7 @@ export function SimpleAssist() {
   const [noticeText, setNoticeText] = useState('')
   const [showHarnessDropdown, setShowHarnessDropdown] = useState(false)
   const [activeToolRows, setActiveToolRows] = useState<Array<{ tool: string; detail: string }>>([])
+  const pendingBannedMatchesRef = useRef<BannedPhraseMatch[]>([])
   const harnessBaseRef = useRef('')
   const harnessLabel = (id: string) => harnessList.find(h => h.id === id)?.name ?? id
   const hasSelection = !!pendingEditSelection
@@ -430,6 +434,48 @@ export function SimpleAssist() {
       toast.error(error instanceof Error ? error.message : 'Could not run that pass.')
     } finally {
       setRunningPass(null)
+    }
+  }
+
+  const handleRewriteBannedSentence = async (log: SimpleLogEntry, match: BannedPhraseMatch) => {
+    const key = `${log.id}:${match.sentenceStart}:${match.sentenceEnd}`
+    if (runningBannedRewrite) return
+    setRunningBannedRewrite(key)
+    try {
+      const res = await apiFetch(`${API_BASE}/api/assist/post-process`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sentence: match.sentenceText,
+          banned_phrase_ids: Array.from(new Set((log.banned_matches ?? [])
+            .filter((item) => item.sentenceStart === match.sentenceStart && item.sentenceEnd === match.sentenceEnd)
+            .map((item) => item.ruleId))),
+          session_id: log.session_id || activeSessionId,
+        }),
+      })
+      const data = (await res.json().catch(() => null)) as { output?: string; applied?: boolean; matches_after?: unknown[]; detail?: string } | null
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`)
+      if (!data?.applied || typeof data.output !== 'string') {
+        toast.error('The sentence could not be rewritten without another banned phrase.')
+        return
+      }
+      const sentence = match.sentenceText
+      setHistoryLogs((prev) => prev.map((entry) => {
+        if (entry.id !== log.id) return entry
+        const start = entry.output.indexOf(sentence)
+        if (start < 0) return entry
+        const output = entry.output.slice(0, start) + data.output + entry.output.slice(start + sentence.length)
+        const delta = data.output.length - sentence.length
+        const banned_matches = (entry.banned_matches ?? [])
+          .filter((item) => item.sentenceText !== sentence)
+          .map((item) => item.sentenceStart > match.sentenceStart ? { ...item, sentenceStart: item.sentenceStart + delta, sentenceEnd: item.sentenceEnd + delta, start: item.start + delta, end: item.end + delta } : item)
+        return { ...entry, output, banned_matches }
+      }))
+      toast.success('Sentence rewritten')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not rewrite that sentence.')
+    } finally {
+      setRunningBannedRewrite(null)
     }
   }
 
@@ -662,6 +708,7 @@ export function SimpleAssist() {
     questionnaireSubmittingRef.current = false
     dispatchAssistRun({ type: 'reset' })
     setRunningPass(null)
+    setRunningBannedRewrite(null)
     setActiveInstruction('')
     setActiveRefFiles([])
     setErrorText('')
@@ -671,18 +718,21 @@ export function SimpleAssist() {
     setShowHistoryDropdown(false)
   }
 
-  const fetchLogs = async () => {
+  const fetchLogs = async (bannedMatches: BannedPhraseMatch[] = []) => {
     try {
       const res = await apiFetch(`${API_BASE}/api/assist/simple/logs`)
       if (res.ok) {
         const data = await res.json()
         // Planner turns are persisted for the dedicated planner session, not
         // the assist chat history. Keep them out of this panel's sessions.
-        setHistoryLogs(
-          (Array.isArray(data) ? data : []).filter(
+        const logs = (Array.isArray(data) ? data : []).filter(
             (entry: SimpleLogEntry) => entry.mode !== 'planner' && entry.mode !== 'planner_draft',
-          ),
-        )
+          )
+        if (bannedMatches.length > 0) {
+          const candidate = [...logs].reverse().find((entry: SimpleLogEntry) => entry.session_id === activeSessionId && entry.output)
+          if (candidate) candidate.banned_matches = bannedMatches
+        }
+        setHistoryLogs(logs)
       }
     } catch (err) {
       console.error('Failed to fetch simple logs:', err)
@@ -1045,6 +1095,21 @@ export function SimpleAssist() {
             if (reason && !['disabled', 'no_passes', 'min_chars', 'aborted'].includes(reason)) {
               setNoticeText(`Post-processing skipped: ${reason.replace(/_/g, ' ')}`)
             }
+          } else if (status === 'banned_phrase_detected') {
+            pendingBannedMatchesRef.current = Array.isArray(data.matches)
+              ? data.matches.map((item) => ({
+                ruleId: String(item.rule_id || ''),
+                ruleText: String(item.rule_text || ''),
+                matchType: 'phrase' as const,
+                matchedText: String(item.matched_text || ''),
+                start: 0,
+                end: 0,
+                sentenceStart: Number(item.sentence_start) || 0,
+                sentenceEnd: Number(item.sentence_end) || 0,
+                sentenceText: String(item.sentence || ''),
+              }))
+              : []
+            setNoticeText(`${pendingBannedMatchesRef.current.length} banned phrase${pendingBannedMatchesRef.current.length === 1 ? '' : 's'} detected. Review the response below.`)
           } else if (status === 'write_started') {
             setNoticeText('')
             setIsPlanning(false)
@@ -1274,7 +1339,8 @@ export function SimpleAssist() {
         ,
         (event) => dispatchAssistRun(event)
       )
-      await fetchLogs()
+      await fetchLogs(pendingBannedMatchesRef.current)
+      pendingBannedMatchesRef.current = []
     } catch (err) {
       questionnaireSubmittingRef.current = false
       if ((err as Error).name === 'AbortError') {
@@ -2189,6 +2255,41 @@ export function SimpleAssist() {
                             </Trace>
                           )
                         })()}
+
+                        {log.banned_matches && log.banned_matches.length > 0 && (
+                          <div className="mt-2 rounded-[9px] border border-amber-500/30 bg-amber-500/5 px-3 py-2.5 font-sans">
+                            <div className="flex items-center gap-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                              <span aria-hidden="true">⚠</span>
+                              <span>Review predictable wording</span>
+                            </div>
+                            <div className="mt-2 flex flex-col gap-2">
+                              {Array.from(new Map(log.banned_matches.map((match) => [`${match.sentenceStart}:${match.sentenceEnd}`, match])).values()).map((match) => {
+                                const key = `${log.id}:${match.sentenceStart}:${match.sentenceEnd}`
+                                const rules = log.banned_matches!
+                                  .filter((item) => item.sentenceStart === match.sentenceStart && item.sentenceEnd === match.sentenceEnd)
+                                  .map((item) => item.ruleText)
+                                return (
+                                  <div key={key} className="flex items-start gap-2 text-[10.5px] text-[var(--text-secondary)]">
+                                    <div className="min-w-0 flex-1">
+                                      <div className="line-clamp-2 italic">{match.sentenceText}</div>
+                                      <div className="mt-0.5 text-[9.5px] text-[var(--text-muted)]">Matched: {rules.join(', ')}</div>
+                                    </div>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-7 shrink-0 px-2 text-[10px]"
+                                      disabled={!!runningBannedRewrite}
+                                      onClick={() => void handleRewriteBannedSentence(log, match)}
+                                    >
+                                      {runningBannedRewrite === key ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}
+                                      Rewrite sentence
+                                    </Button>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        )}
 
                         <div className={log.success === false ? 'text-xs font-sans font-medium leading-relaxed text-[var(--danger)] whitespace-pre-wrap select-text' : 'select-text'}>
                           {log.success === false ? log.output : log.output ? (

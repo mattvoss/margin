@@ -11,6 +11,7 @@ import {
 } from '../lib/settingsScope'
 import { toast } from './toastStore'
 import type { PostProcessingSettings } from '../lib/postProcessing'
+import type { BannedPhraseSettings } from '../lib/bannedPhrases'
 import type { AgentSettingsByMode } from '../lib/agents'
 
 export interface AppSettings {
@@ -50,6 +51,8 @@ export interface AppSettings {
   history_turns?: number
   /** Ordered, independently toggleable post-processing passes. Server-synced. */
   post_processing?: PostProcessingSettings
+  /** Advisory generated-prose phrase checks. Server-synced. */
+  banned_phrases?: BannedPhraseSettings
   agents?: AgentSettingsByMode
   image_endpoints: Record<string, {
     provider: string
