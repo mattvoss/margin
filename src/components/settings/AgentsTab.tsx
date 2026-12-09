@@ -119,7 +119,7 @@ function AgentRow({ definition, settings, open, onOpenChange, onChange, appSetti
   )
 }
 
-function AgentConfiguration({ definition, settings, onChange }: {
+function AgentConfiguration({ definition, settings, appSettings, onChange }: {
   definition: (typeof AGENT_DEFINITIONS)[number]
   settings: AgentSettings
   appSettings: AppSettings
