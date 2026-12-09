@@ -90,7 +90,7 @@ export function AgentsSettings({
   )
 }
 
-function AgentRow({ definition, settings, open, onOpenChange, onChange }: {
+function AgentRow({ definition, settings, open, onOpenChange, onChange, appSettings }: {
   definition: (typeof AGENT_DEFINITIONS)[number]
   settings: AgentSettings
   open: boolean
