@@ -692,6 +692,26 @@ async function loadManifest(manifestAbsPath: string): Promise<Record<string, str
 
 const INDEXABLE_TEXT_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.text']);
 
+async function collectMarkdownFiles(dir: string, root: string, out: string[]): Promise<void> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === 'outputs' || entry.name === 'node_modules' || entry.name === '.git') continue;
+      await collectMarkdownFiles(full, root, out);
+    } else if (entry.isFile() && extname(entry.name).toLowerCase() === '.md') {
+      out.push(posixRel(full, root));
+    }
+  }
+}
+
 async function collectIndexableTextFiles(dir: string, root: string, out: string[]): Promise<void> {
   const entries = await readdir(dir, { withFileTypes: true });
   for (const entry of entries) {

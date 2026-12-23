@@ -250,6 +250,7 @@ export function FileSidebar({
   const { settings, setShowSettings, setSettingsTab, updateSettings } = useSettingsStore()
 
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const linkedWorkspaceDir = settings?.linked_workspace_dir ?? null
   const [previousLinkedWorkspaceDir, setPreviousLinkedWorkspaceDir] = useState(linkedWorkspaceDir)
   if (previousLinkedWorkspaceDir !== linkedWorkspaceDir) {
@@ -316,6 +317,7 @@ export function FileSidebar({
     let active = true
     useEditorStore.getState().cancelAutoSave()
     clearFiles()
+    setLoadError(null)
     initialLoadDone.current = true
     hasAutoExpanded.current = false
 
@@ -326,7 +328,10 @@ export function FileSidebar({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(workspacePayload(effectiveWorkspaceDir)),
         })
-        if (!res.ok) throw new Error()
+        if (!res.ok) {
+          const body = await res.json().catch(() => null) as { detail?: string } | null
+          throw new Error(body?.detail || `Could not load workspace files (HTTP ${res.status}).`)
+        }
         const files = (await res.json()) as Array<{ name: string; path: string }>
         if (!active) return
         setWorkspaceDir(effectiveWorkspaceDir ? 'custom' : 'sample')
@@ -341,14 +346,14 @@ export function FileSidebar({
           files.map((file) => file.path),
         )
         if (remembered) await useEditorStore.getState().openFile(remembered)
-      } catch {
-        // skip
+      } catch (error) {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Could not load workspace files.')
       }
     }
 
     fetchWorkspaceFiles()
       .finally(() => {
-        if (active) setLoading(false)
+        if (active && useSettingsStore.getState().selectedWorkspaceDir() === effectiveWorkspaceDir) setLoading(false)
       })
 
     return () => {
@@ -624,6 +629,34 @@ export function FileSidebar({
     }
   }, [updateSettings])
 
+  const retryWorkspaceLoad = useCallback(() => {
+    setLoadError(null)
+    setLoading(true)
+    const dir = selectedWorkspaceDir(useSettingsStore.getState().settings.linked_workspace_dir)
+    clearFiles()
+    useEditorStore.getState().cancelAutoSave()
+    const requestedWorkspaceDir = dir
+    void apiFetch(`${API_BASE}/api/workspace/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(workspacePayload(requestedWorkspaceDir)),
+    }).then(async response => {
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { detail?: string } | null
+        throw new Error(body?.detail || `Could not load workspace files (HTTP ${response.status}).`)
+      }
+      return response.json() as Promise<Array<{ name: string; path: string }>>
+    }).then(files => {
+      if (useSettingsStore.getState().selectedWorkspaceDir() !== requestedWorkspaceDir) return
+      setWorkspaceDir(requestedWorkspaceDir ? 'custom' : 'sample')
+      for (const file of files) addFile({ name: file.name, path: file.path, content: '', originalContent: '' })
+      setLoading(false)
+    }).catch(error => {
+      setLoadError(error instanceof Error ? error.message : 'Could not load workspace files.')
+      setLoading(false)
+    })
+  }, [addFile, clearFiles, setWorkspaceDir])
+
   return (
     <div
       className="flex flex-col gap-3 w-full h-full overflow-y-auto select-none"
@@ -680,7 +713,7 @@ export function FileSidebar({
         </DropdownMenu>
         </div>
         <div className='ml-auto w-1/2 flex justify-end'>
-        {workspaceDir && (
+        {(
           <Button
             variant="ghost"
             size="icon-sm"
@@ -754,6 +787,17 @@ export function FileSidebar({
         <div className="flex items-center justify-center gap-2 py-8 text-xs text-[var(--text-secondary)]">
           <Loader className="w-4 h-4 animate-spin" strokeWidth={2} />
           <span>Loading files...</span>
+        </div>
+      )}
+
+      {!loading && loadError && (
+        <div role="alert" className="rounded-md border border-red-500/30 bg-red-500/5 p-3 text-[11px] text-red-700 dark:text-red-300">
+          <p>{loadError}</p>
+          <button
+            type="button"
+            className="mt-1 underline"
+            onClick={retryWorkspaceLoad}
+          >Retry loading files</button>
         </div>
       )}
 
