@@ -7,8 +7,9 @@ WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . ./
-# routeTree.gen.ts is committed by dev runs; regenerate to be safe
-RUN npx --yes @tanstack/router-plugin --help >/dev/null 2>&1 || true
+# Regenerate the file-based route tree before compiling. The plugin's help
+# command does not execute generation; the TanStack Router CLI does.
+RUN npx tsr generate
 RUN npm run build
 
 FROM node:26-bookworm-slim AS run
