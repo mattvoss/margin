@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { err, json } from '../server/http.server'
+import { err, errMsg, json, readJson } from '../server/http.server'
 import { createMemoryEmbedder, memoryConfig } from '../server/memory.server'
-import { listIndexableTextFiles, requestSettings, requestWorkspaceDir } from '../server/storage.server'
+import { listIndexableTextFiles, readRagExclusions, requestSettings, requestWorkspaceDir, setRagExclusion } from '../server/storage.server'
 import { getRagStatus, listRagDocuments, ragDatabasePath, syncWorkspaceIndex, withRagStore } from '../server/rag-index.server'
 
 export const Route = createFileRoute('/api/rag/index/')({
@@ -10,12 +10,30 @@ export const Route = createFileRoute('/api/rag/index/')({
       const workspace = await requestWorkspaceDir(request)
       const settings = await requestSettings(request)
       const config = memoryConfig(process.env, settings)
+      const excludedPaths = await readRagExclusions(workspace)
       try {
         const documentIndex = await withRagStore(ragDatabasePath(config), async store => ({ documents: await listRagDocuments(store), status: await getRagStatus(store) }))
         const files = await listIndexableTextFiles(workspace)
-        return json({ ...documentIndex, filesDiscovered: files.length })
+        return json({ ...documentIndex, excludedPaths, filesDiscovered: files.length })
       } catch {
-        return json({ documents: [], filesDiscovered: 0, status: { documentCount: 0, chunkCount: 0, lastSyncAt: null } })
+        return json({ documents: [], excludedPaths, filesDiscovered: 0, status: { documentCount: 0, chunkCount: 0, lastSyncAt: null } })
+      }
+    },
+    PATCH: async ({ request }) => {
+      const workspace = await requestWorkspaceDir(request)
+      const body = await readJson(request)
+      if (typeof body.path !== 'string' || !body.path.trim() || typeof body.excluded !== 'boolean') {
+        return err(400, 'Provide a workspace path and an excluded boolean.')
+      }
+      try {
+        const excludedPaths = await setRagExclusion({
+          workspaceDir: workspace,
+          path: body.path,
+          excluded: body.excluded,
+        })
+        return json({ excludedPaths })
+      } catch (error) {
+        return err(400, errMsg(error))
       }
     },
     POST: async ({ request }) => {

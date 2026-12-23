@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
-import { FileText, Loader, Check, ChevronDown, FilePlus, FolderPlus, MoreHorizontal, Pencil, Trash2, Settings2 } from 'lucide-react'
+import { FileText, Loader, Check, ChevronDown, FilePlus, FolderPlus, MoreHorizontal, Pencil, Trash2, Settings2, Eye, EyeOff } from 'lucide-react'
 import { useEditorStore, type FileEntry } from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { toast } from '../stores/toastStore'
@@ -38,6 +38,28 @@ interface FileNode {
 }
 
 type TreeNode = FolderNode | FileNode
+
+type IndexExclusionState = 'included' | 'excluded' | 'inherited'
+
+function indexExclusionState(path: string, excludedPaths: string[]): IndexExclusionState {
+  const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  if (excludedPaths.some(entry => entry === normalized)) return 'excluded'
+  if (excludedPaths.some(entry => normalized.startsWith(`${entry}/`))) return 'inherited'
+  return 'included'
+}
+
+async function loadRagExclusions(): Promise<string[]> {
+  try {
+    const res = await apiFetch(`${API_BASE}/api/rag/index`)
+    if (!res.ok) return []
+    const data = await res.json() as { excludedPaths?: unknown }
+    return Array.isArray(data.excludedPaths)
+      ? data.excludedPaths.filter((path): path is string => typeof path === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
 
 const TREE_BASE_PADDING = 6
 const TREE_GUIDE_OFFSET = 7
@@ -153,12 +175,14 @@ function TreeGuides({ depth, guides, isLast }: { depth: number; guides: boolean[
 }
 
 // Row action menus share the same items as the right-click ContextMenu below.
-function FolderRowMenu({ folder, onNewFile, onNewFolder, onRename, onDelete }: {
+function FolderRowMenu({ folder, onNewFile, onNewFolder, onRename, onDelete, indexState, onToggleIndexed }: {
   folder: string
   onNewFile: () => void
   onNewFolder: () => void
   onRename: () => void
   onDelete: () => void
+  indexState: IndexExclusionState
+  onToggleIndexed: () => void
 }) {
   return (
     <DropdownMenu modal={false}>
@@ -186,6 +210,19 @@ function FolderRowMenu({ folder, onNewFile, onNewFolder, onRename, onDelete }: {
           <Pencil className="w-3.5 h-3.5" strokeWidth={2} />
           Rename
         </DropdownMenuItem>
+        <DropdownMenuSeparator className="bg-[var(--border-sidebar)]/60" />
+        {indexState === 'inherited' ? (
+          <DropdownMenuItem disabled title={`${folder} is inside a folder excluded from indexing`} className="text-[11px]">
+            <EyeOff className="w-3.5 h-3.5" strokeWidth={2} />
+            Excluded from index
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem onClick={onToggleIndexed} title={indexState === 'excluded' ? `Include ${folder} in indexing` : `Exclude ${folder} from indexing`} className="text-[11px]">
+            {indexState === 'excluded' ? <Eye className="w-3.5 h-3.5" strokeWidth={2} /> : <EyeOff className="w-3.5 h-3.5" strokeWidth={2} />}
+            {indexState === 'excluded' ? 'Include in index' : 'Do not index'}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator className="bg-[var(--border-sidebar)]/60" />
         <DropdownMenuItem onClick={onDelete} title={folder ? `Delete ${folder} and everything inside it` : undefined} variant="destructive" className="text-[11px]">
           <Trash2 className="w-3.5 h-3.5" strokeWidth={2} />
           Delete
@@ -195,9 +232,11 @@ function FolderRowMenu({ folder, onNewFile, onNewFolder, onRename, onDelete }: {
   )
 }
 
-function FileRowMenu({ onRename, onDelete }: {
+function FileRowMenu({ onRename, onDelete, indexState, onToggleIndexed }: {
   onRename: () => void
   onDelete: () => void
+  indexState: IndexExclusionState
+  onToggleIndexed: () => void
 }) {
   return (
     <DropdownMenu modal={false}>
@@ -217,6 +256,19 @@ function FileRowMenu({ onRename, onDelete }: {
           <Pencil className="w-3.5 h-3.5" strokeWidth={2} />
           Rename
         </DropdownMenuItem>
+        <DropdownMenuSeparator className="bg-[var(--border-sidebar)]/60" />
+        {indexState === 'inherited' ? (
+          <DropdownMenuItem disabled title="This file is inside a folder excluded from indexing" className="text-[11px]">
+            <EyeOff className="w-3.5 h-3.5" strokeWidth={2} />
+            Excluded from index
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem onClick={onToggleIndexed} className="text-[11px]">
+            {indexState === 'excluded' ? <Eye className="w-3.5 h-3.5" strokeWidth={2} /> : <EyeOff className="w-3.5 h-3.5" strokeWidth={2} />}
+            {indexState === 'excluded' ? 'Include in index' : 'Do not index'}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator className="bg-[var(--border-sidebar)]/60" />
         <DropdownMenuItem onClick={onDelete} variant="destructive" className="text-[11px]">
           <Trash2 className="w-3.5 h-3.5" strokeWidth={2} />
           Delete
@@ -251,6 +303,7 @@ export function FileSidebar({
 
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [excludedPaths, setExcludedPaths] = useState<string[]>([])
   const linkedWorkspaceDir = settings?.linked_workspace_dir ?? null
   const [previousLinkedWorkspaceDir, setPreviousLinkedWorkspaceDir] = useState(linkedWorkspaceDir)
   if (previousLinkedWorkspaceDir !== linkedWorkspaceDir) {
@@ -318,11 +371,13 @@ export function FileSidebar({
     useEditorStore.getState().cancelAutoSave()
     clearFiles()
     setLoadError(null)
+    setExcludedPaths([])
     initialLoadDone.current = true
     hasAutoExpanded.current = false
 
     const fetchWorkspaceFiles = async () => {
       try {
+        const exclusionsPromise = loadRagExclusions()
         const res = await apiFetch(`${API_BASE}/api/workspace/files`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -333,8 +388,10 @@ export function FileSidebar({
           throw new Error(body?.detail || `Could not load workspace files (HTTP ${res.status}).`)
         }
         const files = (await res.json()) as Array<{ name: string; path: string }>
+        const exclusions = await exclusionsPromise
         if (!active) return
         setWorkspaceDir(effectiveWorkspaceDir ? 'custom' : 'sample')
+        setExcludedPaths(exclusions)
         for (const file of files) {
           addFile({ name: file.name, path: file.path, content: '', originalContent: '' })
         }
@@ -599,6 +656,30 @@ export function FileSidebar({
     }
   }, [removeFile, setContent, setCurrentFilePath])
 
+  const handleToggleIndexed = useCallback(async (path: string) => {
+    const state = indexExclusionState(path, excludedPaths)
+    if (state === 'inherited') return
+    const excluded = state === 'included'
+    try {
+      const res = await apiFetch(`${API_BASE}/api/rag/index`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path, excluded }),
+      })
+      const data = await res.json().catch(() => null) as { excludedPaths?: unknown; detail?: string } | null
+      if (!res.ok) throw new Error(data?.detail || `Failed to update index exclusions (HTTP ${res.status}).`)
+      const next = Array.isArray(data?.excludedPaths)
+        ? data.excludedPaths.filter((entry): entry is string => typeof entry === 'string')
+        : []
+      setExcludedPaths(next)
+      toast.success(excluded
+        ? `"${path}" will not be indexed.`
+        : `"${path}" will be indexed again.`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not update index exclusions.')
+    }
+  }, [excludedPaths])
+
   const rootFiles = openedFiles.filter((f) => !f.path.includes('/'))
 
   const profiles = useMemo(() => settings?.workspace_profiles || [], [settings?.workspace_profiles])
@@ -636,6 +717,7 @@ export function FileSidebar({
     clearFiles()
     useEditorStore.getState().cancelAutoSave()
     const requestedWorkspaceDir = dir
+    const exclusionsPromise = loadRagExclusions()
     void apiFetch(`${API_BASE}/api/workspace/files`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -646,9 +728,11 @@ export function FileSidebar({
         throw new Error(body?.detail || `Could not load workspace files (HTTP ${response.status}).`)
       }
       return response.json() as Promise<Array<{ name: string; path: string }>>
-    }).then(files => {
+    }).then(async files => {
+      const exclusions = await exclusionsPromise
       if (useSettingsStore.getState().selectedWorkspaceDir() !== requestedWorkspaceDir) return
       setWorkspaceDir(requestedWorkspaceDir ? 'custom' : 'sample')
+      setExcludedPaths(exclusions)
       for (const file of files) addFile({ name: file.name, path: file.path, content: '', originalContent: '' })
       setLoading(false)
     }).catch(error => {
@@ -825,6 +909,8 @@ export function FileSidebar({
                   onSelect={handleFileClick}
                   onRename={() => handleRenameFile(file.path)}
                   onDelete={() => handleDeleteFile(file.path)}
+                  indexState={indexExclusionState(file.path, excludedPaths)}
+                  onToggleIndexed={() => handleToggleIndexed(file.path)}
                 />
               ))}
             </div>
@@ -844,6 +930,8 @@ export function FileSidebar({
               onRenameFolder={handleRenameFolder}
               onDeleteFile={handleDeleteFile}
               onDeleteFolder={handleDeleteFolder}
+              excludedPaths={excludedPaths}
+              onToggleIndexed={handleToggleIndexed}
               guides={[]}
               isLast={i === treeNodes.length - 1}
             />
@@ -873,6 +961,8 @@ function FolderRow({
   onNewFolder,
   onRename,
   onDelete,
+  indexState,
+  onToggleIndexed,
   guides = [],
   isLast = true,
 }: {
@@ -886,6 +976,8 @@ function FolderRow({
   onNewFolder: () => void
   onRename: () => void
   onDelete: () => void
+  indexState: IndexExclusionState
+  onToggleIndexed: () => void
   guides?: boolean[]
   isLast?: boolean
 }) {
@@ -917,7 +1009,8 @@ function FolderRow({
               {isExpanded
                 ? <FolderOpenIcon className="w-4 h-4 shrink-0 text-[var(--text-secondary)]" />
                 : <FolderClosedIcon className="w-4 h-4 shrink-0 text-[var(--text-secondary)]/60" />}
-              <span className="truncate font-sans font-medium">{name}</span>
+              <span className={`truncate font-sans font-medium ${indexState === 'included' ? '' : 'opacity-60'}`}>{name}</span>
+              {indexState !== 'included' && <EyeOff className="w-3 h-3 shrink-0 text-[var(--text-muted)]" strokeWidth={2} aria-label="Excluded from index" />}
             </div>
             <FolderRowMenu
               folder={path}
@@ -925,6 +1018,8 @@ function FolderRow({
               onNewFolder={onNewFolder}
               onRename={onRename}
               onDelete={onDelete}
+              indexState={indexState}
+              onToggleIndexed={onToggleIndexed}
             />
           </div>
         </div>
@@ -942,6 +1037,18 @@ function FolderRow({
           <Pencil className="w-3.5 h-3.5" strokeWidth={2} />
           Rename
         </ContextMenuItem>
+        <ContextMenuSeparator className="bg-[var(--border-sidebar)]/60" />
+        {indexState === 'inherited' ? (
+          <ContextMenuItem disabled title={`${path} is inside a folder excluded from indexing`} className="text-[11px]">
+            <EyeOff className="w-3.5 h-3.5" strokeWidth={2} />
+            Excluded from index
+          </ContextMenuItem>
+        ) : (
+          <ContextMenuItem onClick={onToggleIndexed} title={indexState === 'excluded' ? `Include ${path} in indexing` : `Exclude ${path} from indexing`} className="text-[11px]">
+            {indexState === 'excluded' ? <Eye className="w-3.5 h-3.5" strokeWidth={2} /> : <EyeOff className="w-3.5 h-3.5" strokeWidth={2} />}
+            {indexState === 'excluded' ? 'Include in index' : 'Do not index'}
+          </ContextMenuItem>
+        )}
         <ContextMenuSeparator className="bg-[var(--border-sidebar)]/60" />
         <ContextMenuItem onClick={onDelete} title={path ? `Delete ${path} and everything inside it` : undefined} variant="destructive" className="text-[11px]">
           <Trash2 className="w-3.5 h-3.5" strokeWidth={2} />
@@ -964,6 +1071,8 @@ function TreeNodeComponent({
   onRenameFolder,
   onDeleteFile,
   onDeleteFolder,
+  excludedPaths,
+  onToggleIndexed,
   guides = [],
   isLast = true,
 }: {
@@ -978,6 +1087,8 @@ function TreeNodeComponent({
   onRenameFolder: (folder: string) => void
   onDeleteFile: (path: string) => void
   onDeleteFolder: (folder: string) => void
+  excludedPaths: string[]
+  onToggleIndexed: (path: string) => void
   guides?: boolean[]
   isLast?: boolean
 }) {
@@ -989,6 +1100,8 @@ function TreeNodeComponent({
         onSelect={handleFileClick}
         onRename={() => onRenameFile(node.file.path)}
         onDelete={() => onDeleteFile(node.file.path)}
+        indexState={indexExclusionState(node.file.path, excludedPaths)}
+        onToggleIndexed={() => onToggleIndexed(node.file.path)}
         guides={guides}
         isLast={isLast}
       />
@@ -1010,6 +1123,8 @@ function TreeNodeComponent({
         onNewFolder={() => onCreateFolder(node.path)}
         onRename={() => onRenameFolder(node.path)}
         onDelete={() => onDeleteFolder(node.path)}
+        indexState={indexExclusionState(node.path, excludedPaths)}
+        onToggleIndexed={() => onToggleIndexed(node.path)}
         guides={guides}
         isLast={isLast}
       />
@@ -1029,6 +1144,8 @@ function TreeNodeComponent({
               onRenameFolder={onRenameFolder}
               onDeleteFile={onDeleteFile}
               onDeleteFolder={onDeleteFolder}
+              excludedPaths={excludedPaths}
+              onToggleIndexed={onToggleIndexed}
               guides={[...guides, i < node.children.length - 1]}
               isLast={i === node.children.length - 1}
             />
@@ -1053,6 +1170,8 @@ function FileRow({
   onSelect,
   onRename,
   onDelete,
+  indexState,
+  onToggleIndexed,
   guides = [],
   isLast = true,
 }: {
@@ -1061,6 +1180,8 @@ function FileRow({
   onSelect: (path: string) => void
   onRename: () => void
   onDelete: () => void
+  indexState: IndexExclusionState
+  onToggleIndexed: () => void
   guides?: boolean[]
   isLast?: boolean
 }) {
@@ -1091,9 +1212,10 @@ function FileRow({
               title={file.path}
             >
             <FileIcon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-[var(--text)]' : 'text-[var(--text-secondary)]/60'}`} />
-            <span className="truncate font-sans font-medium">{file.name}</span>
+            <span className={`truncate font-sans font-medium ${indexState === 'included' ? '' : 'opacity-60'}`}>{file.name}</span>
+            {indexState !== 'included' && <EyeOff className="w-3 h-3 shrink-0 text-[var(--text-muted)]" strokeWidth={2} aria-label="Excluded from index" />}
           </div>
-          <FileRowMenu onRename={onRename} onDelete={onDelete} />
+          <FileRowMenu onRename={onRename} onDelete={onDelete} indexState={indexState} onToggleIndexed={onToggleIndexed} />
           </div>
         </div>
       </ContextMenuTrigger>
@@ -1102,6 +1224,18 @@ function FileRow({
           <Pencil className="w-3.5 h-3.5" strokeWidth={2} />
           Rename
         </ContextMenuItem>
+        <ContextMenuSeparator className="bg-[var(--border-sidebar)]/60" />
+        {indexState === 'inherited' ? (
+          <ContextMenuItem disabled title="This file is inside a folder excluded from indexing" className="text-[11px]">
+            <EyeOff className="w-3.5 h-3.5" strokeWidth={2} />
+            Excluded from index
+          </ContextMenuItem>
+        ) : (
+          <ContextMenuItem onClick={onToggleIndexed} className="text-[11px]">
+            {indexState === 'excluded' ? <Eye className="w-3.5 h-3.5" strokeWidth={2} /> : <EyeOff className="w-3.5 h-3.5" strokeWidth={2} />}
+            {indexState === 'excluded' ? 'Include in index' : 'Do not index'}
+          </ContextMenuItem>
+        )}
         <ContextMenuSeparator className="bg-[var(--border-sidebar)]/60" />
         <ContextMenuItem onClick={onDelete} variant="destructive" className="text-[11px]">
           <Trash2 className="w-3.5 h-3.5" strokeWidth={2} />

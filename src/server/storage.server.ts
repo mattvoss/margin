@@ -691,6 +691,94 @@ async function loadManifest(manifestAbsPath: string): Promise<Record<string, str
 }
 
 const INDEXABLE_TEXT_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.text']);
+const RAG_EXCLUSIONS_REL_PATH = '.margin/rag-exclusions.json';
+
+function normalizeWorkspaceRelativePath(value: string): string {
+  const cleaned = value.replace(/\\/g, '/').trim().replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+  if (!cleaned) throw new Error('Invalid path: empty path.');
+  if (cleaned.split('/').some((part) => !part || part === '.' || part === '..' || part.startsWith('.'))) {
+    throw new Error(`Invalid path: hidden or relative path segments are not allowed: ${value}`);
+  }
+  return cleaned;
+}
+
+/** True when a workspace-relative path is the excluded entry or inside it. */
+export function isRagExcluded(path: string, exclusions: Iterable<string>): boolean {
+  const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  for (const entry of exclusions) {
+    const excluded = entry.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (normalized === excluded || normalized.startsWith(`${excluded}/`)) return true;
+  }
+  return false;
+}
+
+/** Read workspace-local RAG exclusions. Missing or corrupt metadata means none. */
+export async function readRagExclusions(workspaceDir?: string): Promise<string[]> {
+  const root = await resolveWorkspace(workspaceDir);
+  try {
+    const raw = await readFile(join(root, RAG_EXCLUSIONS_REL_PATH), 'utf-8');
+    const parsed: unknown = JSON.parse(raw);
+    const entries = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { paths?: unknown }).paths)
+        ? (parsed as { paths: unknown[] }).paths
+        : [];
+    const out = new Set<string>();
+    for (const entry of entries) {
+      if (typeof entry !== 'string') continue;
+      try {
+        out.add(normalizeWorkspaceRelativePath(entry));
+      } catch {
+        // Ignore malformed entries rather than failing workspace loading.
+      }
+    }
+    return [...out].sort();
+  } catch {
+    return [];
+  }
+}
+
+async function writeRagExclusions(root: string, paths: string[]): Promise<string[]> {
+  const sorted = [...new Set(paths)].sort();
+  const target = join(root, RAG_EXCLUSIONS_REL_PATH);
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, JSON.stringify({ paths: sorted }, null, 2), 'utf-8');
+  return sorted;
+}
+
+/**
+ * Mark/unmark a workspace file or directory as excluded from RAG indexing.
+ * Excluding a directory collapses any descendant entries into that directory;
+ * including it removes it and any descendant entries.
+ */
+export async function setRagExclusion(input: {
+  workspaceDir?: string;
+  path: string;
+  excluded: boolean;
+}): Promise<string[]> {
+  const root = await resolveWorkspace(input.workspaceDir);
+  const path = normalizeWorkspaceRelativePath(input.path);
+  const absPath = await resolveWorkspacePath(root, path);
+  const info = await stat(absPath);
+  if (input.excluded && !info.isFile() && !info.isDirectory()) {
+    throw new Error('Only files and directories can be excluded from indexing.');
+  }
+  const current = await readRagExclusions(root);
+  let next: string[];
+  if (input.excluded) {
+    const ancestor = current.find((entry) => entry !== path && path.startsWith(`${entry}/`));
+    if (ancestor) return current;
+    next = current.filter((entry) => entry !== path && !entry.startsWith(`${path}/`));
+    next.push(path);
+  } else {
+    next = current.filter((entry) =>
+      entry !== path &&
+      !path.startsWith(`${entry}/`) &&
+      !entry.startsWith(`${path}/`),
+    );
+  }
+  return writeRagExclusions(root, next);
+}
 
 async function collectMarkdownFiles(dir: string, root: string, out: string[]): Promise<void> {
   let entries;
@@ -726,13 +814,14 @@ async function collectIndexableTextFiles(dir: string, root: string, out: string[
   }
 }
 
-/** Recursively list eligible Markdown/text paths under the active workspace. */
+/** Recursively list eligible, non-excluded Markdown/text paths under the active workspace. */
 export async function listIndexableTextFiles(workspaceDir?: string): Promise<string[]> {
   const ws = await resolveWorkspace(workspaceDir);
   const root = resolve(ws);
   const paths: string[] = [];
   await collectIndexableTextFiles(root, root, paths);
-  return paths.sort();
+  const exclusions = await readRagExclusions(root);
+  return paths.filter((path) => !isRagExcluded(path, exclusions)).sort();
 }
 
 /** Recursively list safe, workspace-relative Markdown paths. */

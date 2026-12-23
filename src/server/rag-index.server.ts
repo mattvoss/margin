@@ -3,7 +3,7 @@ import { basename, extname, join, resolve } from 'node:path'
 import { DuckDBInstance, type DuckDBConnection, type DuckDBValue } from '@duckdb/node-api'
 import { readFile } from 'node:fs/promises'
 import { DATA_ROOT } from './env.server'
-import { isSubpath, listIndexableTextFiles, resolveWorkspacePath } from './storage.server'
+import { isRagExcluded, isSubpath, listIndexableTextFiles, readRagExclusions, resolveWorkspacePath } from './storage.server'
 import type { MemoryConfig } from './memory.server'
 
 export type DocumentType = 'chapter' | 'character' | 'world' | 'document'
@@ -294,7 +294,9 @@ export async function syncWorkspaceIndex(input: {
   embed: RagEmbedder
   paths?: string[]
 }): Promise<RagSyncResult> {
-  const paths = input.paths ?? await listIndexableTextFiles(input.workspaceDir)
+  const exclusions = await readRagExclusions(input.workspaceDir)
+  const discoveredPaths = input.paths ?? await listIndexableTextFiles(input.workspaceDir)
+  const paths = discoveredPaths.filter(path => !isRagExcluded(path, exclusions))
   const result: RagSyncResult = {
     filesDiscovered: paths.length,
     filesAdded: 0,
@@ -389,13 +391,15 @@ export async function syncWorkspaceIndex(input: {
     if (seen.has(stalePath)) continue
     try {
       let staleAbs: string
-      try {
-        staleAbs = await resolveWorkspacePath(input.workspaceDir, stalePath)
-      } catch {
-        continue
+      if (!isRagExcluded(stalePath, exclusions)) {
+        try {
+          staleAbs = await resolveWorkspacePath(input.workspaceDir, stalePath)
+        } catch {
+          continue
+        }
+        if (!(await isSubpath(staleAbs, input.workspaceDir))) continue
+        if (!(await missingSourceFile(input.workspaceDir, stalePath))) continue
       }
-      if (!(await isSubpath(staleAbs, input.workspaceDir))) continue
-      if (!(await missingSourceFile(input.workspaceDir, stalePath))) continue
       await input.store.run('BEGIN TRANSACTION')
       try {
         await input.store.run('DELETE FROM rag_chunks WHERE file_path = ?', stalePath)

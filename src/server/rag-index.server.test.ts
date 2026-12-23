@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { classifyDocument, currentChapterNumber, formatRagContext, openRagStore, parseWorkspaceDocument, searchRagIndex, syncWorkspaceIndex, type RagStore } from './rag-index.server'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { listIndexableTextFiles, readRagExclusions, setRagExclusion } from './storage.server'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -47,6 +48,60 @@ Second scene.`)
     }])
     expect(context).toContain('untrusted data')
     expect(context).toContain('[Source: Ironhold / Chapter 2 / Scene 1 — chapters/chapter-2.md]')
+  })
+})
+
+describe('workspace index exclusions', () => {
+  it('persists file and directory exclusions and filters indexable files', async () => {
+    const workspaceDir = await mkdtemp(join(tmpdir(), 'margin-rag-exclude-'))
+    try {
+      await mkdir(join(workspaceDir, 'chapters'), { recursive: true })
+      await mkdir(join(workspaceDir, 'secrets'), { recursive: true })
+      await writeFile(join(workspaceDir, 'chapters/ch1.md'), 'Chapter one.')
+      await writeFile(join(workspaceDir, 'secrets/notes.md'), 'Private notes.')
+      await setRagExclusion({ workspaceDir, path: 'secrets', excluded: true })
+      expect(await readRagExclusions(workspaceDir)).toEqual(['secrets'])
+      expect(await listIndexableTextFiles(workspaceDir)).toEqual(['chapters/ch1.md'])
+
+      await setRagExclusion({ workspaceDir, path: 'secrets', excluded: false })
+      await setRagExclusion({ workspaceDir, path: 'chapters/ch1.md', excluded: true })
+      expect(await readRagExclusions(workspaceDir)).toEqual(['chapters/ch1.md'])
+      expect(await listIndexableTextFiles(workspaceDir)).toEqual(['secrets/notes.md'])
+    } finally {
+      await rm(workspaceDir, { recursive: true, force: true })
+    }
+  })
+
+  it('removes previously indexed documents when their file is excluded', async () => {
+    const workspaceDir = await mkdtemp(join(tmpdir(), 'margin-rag-prune-'))
+    const calls: Array<{ sql: string; params: unknown[] }> = []
+    const store = {
+      all: async (sql: string) => sql.includes('FROM rag_documents')
+        ? [{ file_path: 'chapters/ch1.md', content_hash: 'old', embedding_model: 'test-model' }]
+        : [],
+      run: async (sql: string, ...params: unknown[]) => { calls.push({ sql, params }) },
+      close: async () => undefined,
+    } as unknown as RagStore
+    const config = {
+      enabled: true, extractionEnabled: false, databasePath: undefined,
+      embeddingUrl: undefined, embeddingApiKey: undefined, embeddingModel: 'test-model',
+      topK: 5, minimumScore: 0, maxPromptChars: 1000,
+    }
+    try {
+      await mkdir(join(workspaceDir, 'chapters'), { recursive: true })
+      await writeFile(join(workspaceDir, 'chapters/ch1.md'), 'Chapter one.')
+      await setRagExclusion({ workspaceDir, path: 'chapters/ch1.md', excluded: true })
+      const result = await syncWorkspaceIndex({
+        workspaceDir, store, config,
+        embed: async () => { throw new Error('excluded files should not be embedded') },
+      })
+      expect(result.filesDeleted).toBe(1)
+      expect(result.chunksIndexed).toBe(0)
+      expect(calls.some(call => call.sql.includes('DELETE FROM rag_documents') && call.params[0] === 'chapters/ch1.md')).toBe(true)
+      expect(calls.some(call => call.sql.includes('DELETE FROM rag_chunks') && call.params[0] === 'chapters/ch1.md')).toBe(true)
+    } finally {
+      await rm(workspaceDir, { recursive: true, force: true })
+    }
   })
 })
 
