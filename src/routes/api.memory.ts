@@ -6,8 +6,8 @@ import {
   clearMemories,
   listMemories,
   memoryConfig,
-  openMemoryStore,
-  saveMemoryText,
+  saveMemory,
+  withMemoryStore,
   type MemoryKind,
 } from '../server/memory.server'
 import { DATA_ROOT } from '../server/env.server'
@@ -21,32 +21,33 @@ export const Route = createFileRoute('/api/memory')({
         const workspace = await requestWorkspaceDir(request)
         const params = new URL(request.url).searchParams
         const config = memoryConfig(process.env, await requestSettings(request))
-        const store = await openMemoryStore(config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
-        try {
-         const memories = await listMemories(store, { workspaceKey: workspace,
-             includeArchived: params.get('archived') === 'true',
-           })
-         for (const memory of memories) {
-           if (memory.source) {
-             try {
-               const content = await readWorkspaceFile(memory.source.path, workspace)
-               memory.sourceReferenceStale = memory.source.contentHash !== null && sourceContentHash(content) !== memory.source.contentHash
-             } catch {
-               memory.sourceReferenceStale = true
-             }
-           }
-         }
-         return json(memories)
-        } finally {
-          await store.close()
+        const memories = await withMemoryStore(
+          config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'),
+          store => listMemories(store, {
+            workspaceKey: workspace,
+            includeArchived: params.get('archived') === 'true',
+          }),
+        )
+        // Read source files after the store is closed so the database lock is
+        // never held across workspace I/O.
+        for (const memory of memories) {
+          if (memory.source) {
+            try {
+              const content = await readWorkspaceFile(memory.source.path, workspace)
+              memory.sourceReferenceStale = memory.source.contentHash !== null && sourceContentHash(content) !== memory.source.contentHash
+            } catch {
+              memory.sourceReferenceStale = true
+            }
+          }
         }
+        return json(memories)
       },
       POST: async ({ request }) => {
         const workspace = await requestWorkspaceDir(request)
         const body = await readJson(request)
         const kind = body.kind
         const content = body.content
-         const validKinds = new Set<MemoryKind>(['fact', 'preference', 'skill', 'project_context', 'instruction', 'chapter', 'character', 'location', 'style'])
+        const validKinds = new Set<MemoryKind>(['fact', 'preference', 'skill', 'project_context', 'instruction', 'chapter', 'character', 'location', 'style'])
         if (typeof content !== 'string' || !content.trim()) return err(400, 'Memory content is required')
         if (typeof kind !== 'string' || !validKinds.has(kind as MemoryKind)) return err(400, 'Invalid memory kind')
 
@@ -54,30 +55,28 @@ export const Route = createFileRoute('/api/memory')({
         if (!config.enabled || !config.embeddingUrl || !config.embeddingModel) {
           return err(503, 'Memory embeddings are not configured')
         }
-        const store = await openMemoryStore(config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
-        try {
-          const memoryId = await saveMemoryText(store, createMemoryEmbedder(config), {
+        const embedding = await createMemoryEmbedder(config)(content)
+        const memoryId = await withMemoryStore(
+          config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'),
+          store => saveMemory(store, {
             workspaceKey: workspace,
             sessionId: typeof body.sessionId === 'string' ? body.sessionId : null,
             kind: kind as MemoryKind,
             content,
+            embedding,
             sourceMessage: typeof body.sourceMessage === 'string' ? body.sourceMessage : null,
-          })
-          return json({ memoryId }, 201)
-        } finally {
-          await store.close()
-        }
+          }),
+        )
+        return json({ memoryId }, 201)
       },
       DELETE: async ({ request }) => {
         const workspace = await requestWorkspaceDir(request)
         const config = memoryConfig(process.env, await requestSettings(request))
-        const store = await openMemoryStore(config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
-        try {
-          const cleared = await clearMemories(store, { workspaceKey: workspace })
-          return json({ status: 'ok', cleared })
-        } finally {
-          await store.close()
-        }
+        const cleared = await withMemoryStore(
+          config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'),
+          store => clearMemories(store, { workspaceKey: workspace }),
+        )
+        return json({ status: 'ok', cleared })
       },
     },
   },

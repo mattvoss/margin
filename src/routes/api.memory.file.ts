@@ -1,8 +1,15 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { join } from 'node:path'
 import { err, json, readJson } from '../server/http.server'
-import { archiveMemoriesBySource, createMemoryEmbedder, memoryConfig, openMemoryStore, recoverMemoryStore, saveMemoryText, type MemoryStore } from '../server/memory.server'
+import {
+  createMemoryEmbedder,
+  memoryConfig,
+  replaceSourceMemories,
+  withMemoryStore,
+  type EmbeddedMemoryCandidate,
+} from '../server/memory.server'
 import { extractFileMemories, memoryKindForFile } from '../server/memory-extraction.server'
+import { sourceReferenceFor } from '../server/memory-references.server'
 import { DATA_ROOT } from '../server/env.server'
 import { requestSettings, requestWorkspaceDir } from '../server/storage.server'
 
@@ -10,48 +17,51 @@ export const Route = createFileRoute('/api/memory/file')({
   server: { handlers: { POST: async ({ request }) => {
     const body = await readJson(request)
     if (typeof body.path !== 'string' || typeof body.content !== 'string') return err(400, 'File path and content are required')
-    const kind = memoryKindForFile(body.path)
+    const path = body.path
+    const content = body.content
+    const kind = memoryKindForFile(path)
     if (!kind) return json({ saved: 0, ignored: true })
     const settings = await requestSettings(request)
     const config = memoryConfig(process.env, settings)
     if (!config.enabled || !config.extractionEnabled || !config.embeddingUrl || !config.embeddingModel) return json({ saved: 0, disabled: true })
     const workspace = await requestWorkspaceDir(request)
     const databasePath = config.databasePath ?? join(DATA_ROOT, 'memory.duckdb')
-    let store: MemoryStore
+
+    // Extract and embed before touching the store: a provider failure can never
+    // archive the file's existing memories, and the DuckDB write lock is held
+    // only for the short transactional replace below.
+    let candidates: EmbeddedMemoryCandidate[]
     try {
-      store = await openMemoryStore(databasePath)
-    } catch (error) {
-      console.warn('Memory database was unreadable; recreating the derived index:', error)
-      store = await recoverMemoryStore(databasePath)
-    }
-    try {
-      const candidates = await extractFileMemories({ path: body.path, content: body.content, settings: settings as never })
-      const source = `file:${body.path}`
-      const save = async (activeStore: NonNullable<typeof store>) => {
-        await archiveMemoriesBySource(activeStore, { workspaceKey: workspace, sourceMessage: source })
-        for (const candidate of candidates) {
-          await saveMemoryText(activeStore, createMemoryEmbedder(config), {
-            workspaceKey: workspace,
-            kind: candidate.kind,
-            content: candidate.content,
-            sourceMessage: source,
-          })
-        }
+      const extracted = await extractFileMemories({ path, content, settings: settings as never })
+      if (extracted.length === 0) {
+        // A blank or unusable extraction must not erase what is already stored.
+        return json({ saved: 0, kind })
       }
-      try {
-        await save(store)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        if (!/duckdb|io error|could not read enough bytes|corrupt|truncated/iu.test(message)) throw error
-        console.warn('Memory database failed during extraction; recreating the derived index and retrying:', error)
-        await store.close()
-        store = await recoverMemoryStore(databasePath)
-        await save(store)
+      const embed = createMemoryEmbedder(config)
+      candidates = []
+      for (const candidate of extracted) {
+        candidates.push({
+          kind: candidate.kind,
+          content: candidate.content,
+          embedding: await embed(candidate.content),
+          source: sourceReferenceFor(path, content, candidate.content),
+        })
       }
-      return json({ saved: candidates.length, kind })
     } catch (error) {
       console.warn('File memory extraction failed:', error)
       return err(503, 'File memory extraction failed')
-    } finally { await store.close() }
+    }
+
+    try {
+      const saved = await withMemoryStore(databasePath, store => replaceSourceMemories(store, {
+        workspaceKey: workspace,
+        sourceMessage: `file:${path}`,
+        candidates,
+      }), { recoverOnCorruption: true })
+      return json({ saved, kind })
+    } catch (error) {
+      console.warn('File memory storage failed:', error)
+      return err(503, 'File memory storage failed')
+    }
   } } },
 })

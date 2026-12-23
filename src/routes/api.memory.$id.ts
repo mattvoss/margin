@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { join } from 'node:path'
 import { err, json, dec } from '../server/http.server'
-import { archiveMemory, memoryConfig, openMemoryStore, replaceMemoryMentions } from '../server/memory.server'
+import { archiveMemory, memoryConfig, replaceMemoryMentions, withMemoryStore } from '../server/memory.server'
 import { mentionForPath } from '../server/memory-references.server'
 import { DATA_ROOT } from '../server/env.server'
 import { listMarkdownFiles, requestSettings, requestWorkspaceDir } from '../server/storage.server'
@@ -12,16 +12,14 @@ export const Route = createFileRoute('/api/memory/$id')({
       DELETE: async ({ request, params }) => {
         const workspace = await requestWorkspaceDir(request)
         const config = memoryConfig(process.env, await requestSettings(request))
-        const store = await openMemoryStore(config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
-        try {
-          const archived = await archiveMemory(store, {
+        const archived = await withMemoryStore(
+          config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'),
+          store => archiveMemory(store, {
             workspaceKey: workspace,
             memoryId: dec(params.id ?? ''),
-          })
-          return archived ? json({ status: 'ok' }) : err(404, 'Memory not found')
-        } finally {
-          await store.close()
-        }
+          }),
+        )
+        return archived ? json({ status: 'ok' }) : err(404, 'Memory not found')
       },
       PATCH: async ({ request, params }) => {
         const workspace = await requestWorkspaceDir(request)
@@ -40,17 +38,15 @@ export const Route = createFileRoute('/api/memory/$id')({
           return err(400, 'Related file does not exist in this workspace')
         }
         const config = memoryConfig(process.env, await requestSettings(request))
-        const store = await openMemoryStore(config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
-        try {
-          const updated = await replaceMemoryMentions(store, {
+        const updated = await withMemoryStore(
+          config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'),
+          store => replaceMemoryMentions(store, {
             workspaceKey: workspace,
             memoryId: dec(params.id ?? ''),
             mentions,
-          })
-          return updated ? json({ status: 'ok' }) : err(404, 'Memory not found')
-        } finally {
-          await store.close()
-        }
+          }),
+        )
+        return updated ? json({ status: 'ok' }) : err(404, 'Memory not found')
       },
     },
   },

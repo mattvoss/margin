@@ -5,8 +5,8 @@ import { DATA_ROOT } from '../server/env.server'
 import {
   getMemoryStatus,
   memoryConfig,
-  openMemoryStore,
   unavailableMemoryStatus,
+  withMemoryStore,
 } from '../server/memory.server'
 import { requestSettings, requestWorkspaceDir } from '../server/storage.server'
 
@@ -21,12 +21,11 @@ export const Route = createFileRoute('/api/memory/status')({
           return json(unavailableMemoryStatus(config, requestedEnabled))
         }
         try {
-          const store = await openMemoryStore(config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
-          try {
-            return json(await getMemoryStatus(store, config, workspace))
-          } finally {
-            await store.close()
-          }
+          const status = await withMemoryStore(
+            config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'),
+            store => getMemoryStatus(store, config, workspace),
+          )
+          return json(status)
         } catch {
           return json(unavailableMemoryStatus(config, requestedEnabled))
         }

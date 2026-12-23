@@ -1,8 +1,7 @@
 import { readWorkspaceFile, listMarkdownFiles } from './storage.server'
 import {
-  archiveMemoriesBySource,
   listMemories,
-  saveMemory,
+  replaceSourceMemories,
   type MemoryConfig,
   type MemoryEmbedder,
   type MemoryStore,
@@ -65,23 +64,19 @@ export async function indexWorkspaceMarkdown(
         .filter(memory => memory.source?.path === path || memory.content === sourceMessage)
         .flatMap(memory => memory.mentions)
       const preservedMentions = Array.from(new Map(previousMentions.map(mention => [mention.path, mention])).values())
-      await archiveMemoriesBySource(input.store, {
+      const saved = await replaceSourceMemories(input.store, {
         workspaceKey: input.workspaceKey,
         sourceMessage,
-      })
-      for (const { candidate, vector } of embedded) {
-        await saveMemory(input.store, {
-          workspaceKey: input.workspaceKey,
+        candidates: embedded.map(({ candidate, vector }) => ({
           kind: candidate.kind,
           content: candidate.content,
-           embedding: vector,
-           sourceMessage,
-           source: sourceReferenceFor(path, content, candidate.content),
-           mentions: preservedMentions,
-         })
-      }
+          embedding: vector,
+          source: sourceReferenceFor(path, content, candidate.content),
+          mentions: preservedMentions,
+        })),
+      })
       result.filesIndexed += 1
-      result.memoriesSaved += embedded.length
+      result.memoriesSaved += saved
     } catch (error) {
       result.failures.push({
         path,

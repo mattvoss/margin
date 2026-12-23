@@ -1,6 +1,6 @@
-import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api'
+import { DuckDBInstance, type DuckDBConnection, type DuckDBValue } from '@duckdb/node-api'
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { copyFile, rename } from 'node:fs/promises'
 import { DATA_ROOT } from './env.server'
 import type { MemoryMention, MemorySourceReference } from './memory-references.server'
@@ -238,9 +238,13 @@ export async function recallMemoryContext(
 ): Promise<string> {
   if (!config.enabled || !config.embeddingUrl || !config.embeddingModel) return ''
 
-  const store = await openMemoryStore(config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
+  // Embed before opening the store so the DuckDB write lock is not held across
+  // the provider request.
+  const embedding = await createMemoryEmbedder(config)(query)
+  // Recall is best-effort and must not queue behind a long running re-index, so
+  // it takes the store directly (with lock retries) instead of the write queue.
+  const store = await openMemoryStoreWithRetry(config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
   try {
-    const embedding = await createMemoryEmbedder(config)(query)
     const memories = await searchMemories(store, {
       workspaceKey,
       embedding,
@@ -270,8 +274,9 @@ export async function searchMemoryText(input: {
 
   let store: MemoryStore | null = null
   try {
-    store = await openMemoryStore(config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
+    // Embed first: keeps the store lock out of the provider round trip.
     const embedding = await (input.embed ?? createMemoryEmbedder(config))(query)
+    store = await openMemoryStoreWithRetry(config.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
     const memories = await searchMemories(store, {
       workspaceKey: input.workspaceKey,
       embedding,
@@ -337,13 +342,13 @@ async function all<T extends Record<string, unknown>>(
   params: unknown[],
 ): Promise<T[]> {
   const reader = params.length > 0
-    ? await connection.runAndReadAll(sql, params)
+    ? await connection.runAndReadAll(sql, params as DuckDBValue[])
     : await connection.runAndReadAll(sql)
   return reader.getRowObjects() as unknown as T[]
 }
 
 async function run(connection: DuckDBConnection, sql: string, params: unknown[]): Promise<void> {
-  if (params.length > 0) await connection.run(sql, params)
+  if (params.length > 0) await connection.run(sql, params as DuckDBValue[])
   else await connection.run(sql)
 }
 
@@ -365,6 +370,29 @@ function validateText(value: string, field: string): string {
   const trimmed = value.trim()
   if (!trimmed) throw new Error(`${field} must not be empty`)
   return trimmed
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * DuckDB uses an exclusive file lock for a writable database. A second
+ * connection is a transient error: retry it. It is never a reason to replace
+ * the stored memories.
+ */
+export function isMemoryLockError(error: unknown): boolean {
+  return /conflicting lock|could not set lock|database is locked|already in use|resource temporarily unavailable|another process/iu.test(errorMessage(error))
+}
+
+/**
+ * Only genuine file corruption should ever trigger recreating the derived
+ * index. Match corruption phrasing explicitly and never match on the plain
+ * "duckdb" token: the database path (memory.duckdb) appears in lock errors too.
+ */
+export function isMemoryCorruptionError(error: unknown): boolean {
+  if (isMemoryLockError(error)) return false
+  return /corrupt|not a valid duckdb|invalid database|read enough bytes|truncated|malformed|checksum|file header/iu.test(errorMessage(error))
 }
 
 function memoryId(): string {
@@ -637,6 +665,56 @@ export async function archiveMemoriesBySource(
   )
 }
 
+export interface EmbeddedMemoryCandidate {
+  kind: MemoryKind
+  content: string
+  embedding: number[]
+  source?: MemorySourceReference | null
+  mentions?: MemoryMention[]
+}
+
+/**
+ * Atomically replace every memory generated from one source.
+ *
+ * An empty candidate list is a no-op: a blank or unusable extraction must never
+ * erase memories that are already stored. The archive + insert pair runs in a
+ * single transaction so an interruption cannot leave the source with its old
+ * memories archived and nothing written in their place.
+ */
+export async function replaceSourceMemories(
+  store: MemoryStore,
+  input: { workspaceKey: string; sourceMessage: string; candidates: EmbeddedMemoryCandidate[] },
+): Promise<number> {
+  const workspaceKey = validateText(input.workspaceKey, 'workspaceKey')
+  const sourceMessage = validateText(input.sourceMessage, 'sourceMessage')
+  if (input.candidates.length === 0) return 0
+  for (const candidate of input.candidates) {
+    validateText(candidate.content, 'content')
+    validateEmbedding(candidate.embedding)
+  }
+
+  await store.run('BEGIN TRANSACTION')
+  try {
+    await archiveMemoriesBySource(store, { workspaceKey, sourceMessage })
+    for (const candidate of input.candidates) {
+      await saveMemory(store, {
+        workspaceKey,
+        kind: candidate.kind,
+        content: candidate.content,
+        embedding: candidate.embedding,
+        sourceMessage,
+        source: candidate.source ?? null,
+        mentions: candidate.mentions ?? [],
+      })
+    }
+    await store.run('COMMIT')
+  } catch (error) {
+    await store.run('ROLLBACK').catch(() => undefined)
+    throw error
+  }
+  return input.candidates.length
+}
+
 export async function consolidateMemories(store: MemoryStore, workspaceKey?: string): Promise<void> {
   const filter = workspaceKey ? 'AND workspace_key = ?' : ''
   await store.run(
@@ -687,6 +765,73 @@ export async function openMemoryStore(databasePath: string): Promise<MemoryStore
   }
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+/** Wait out a transient DuckDB file lock instead of treating it as corruption. */
+export async function openMemoryStoreWithRetry(databasePath: string, attempts = 5): Promise<MemoryStore> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await openMemoryStore(databasePath)
+    } catch (error) {
+      lastError = error
+      if (!isMemoryLockError(error) || attempt === attempts - 1) throw error
+      await delay(150 * (attempt + 1))
+    }
+  }
+  throw lastError
+}
+
+export interface WithMemoryStoreOptions {
+  /** Recreate the derived index only for genuine corruption, never for locks. */
+  recoverOnCorruption?: boolean
+}
+
+// DuckDB accepts one writable connection per file. Serialize access per
+// database path so concurrent requests cannot race for the lock (or, worse,
+// race a recovery while another request has the file open).
+const memoryStoreQueues = new Map<string, Promise<unknown>>()
+
+export function withMemoryStore<T>(
+  databasePath: string,
+  fn: (store: MemoryStore) => Promise<T>,
+  options: WithMemoryStoreOptions = {},
+): Promise<T> {
+  const key = resolve(databasePath)
+  const previous = memoryStoreQueues.get(key) ?? Promise.resolve()
+  const run = previous.catch(() => undefined).then(async () => {
+    let store: MemoryStore
+    try {
+      store = await openMemoryStoreWithRetry(databasePath)
+    } catch (error) {
+      if (!options.recoverOnCorruption || !isMemoryCorruptionError(error)) throw error
+      console.warn('Memory database was unreadable; recreating the derived index:', error)
+      store = await recoverMemoryStore(databasePath)
+    }
+
+    try {
+      return await fn(store)
+    } catch (error) {
+      if (!options.recoverOnCorruption || !isMemoryCorruptionError(error)) throw error
+      console.warn('Memory database failed during use; recreating the derived index and retrying:', error)
+      await store.close().catch(() => undefined)
+      store = await recoverMemoryStore(databasePath)
+      return await fn(store)
+    } finally {
+      await store.close().catch(() => undefined)
+    }
+  })
+
+  memoryStoreQueues.set(key, run)
+  const release = () => {
+    if (memoryStoreQueues.get(key) === run) memoryStoreQueues.delete(key)
+  }
+  run.then(release, release)
+  return run
+}
+
 /**
  * Preserve a damaged DuckDB file and recreate an empty memory store. Memory is
  * derived data, so losing the index is safer than repeatedly failing saves and
@@ -694,14 +839,18 @@ export async function openMemoryStore(databasePath: string): Promise<MemoryStore
  */
 export async function recoverMemoryStore(databasePath: string): Promise<MemoryStore> {
   const backupPath = `${databasePath}.corrupt-${Date.now()}`
-  try {
-    await rename(databasePath, backupPath)
-  } catch {
+  // Move the write-ahead log with the database. Leaving a stale WAL beside a
+  // fresh database can make the recreated store look corrupt again.
+  for (const suffix of ['', '.wal']) {
     try {
-      await copyFile(databasePath, backupPath)
+      await rename(`${databasePath}${suffix}`, `${backupPath}${suffix}`)
     } catch {
-      // The original open error remains the useful failure if recovery cannot
-      // preserve the file.
+      try {
+        await copyFile(`${databasePath}${suffix}`, `${backupPath}${suffix}`)
+      } catch {
+        // The original open error remains the useful failure if recovery cannot
+        // preserve the file.
+      }
     }
   }
   return openMemoryStore(databasePath)

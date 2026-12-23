@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -19,6 +19,10 @@ import {
   searchMemories,
   searchMemoryText,
   replaceMemoryMentions,
+  replaceSourceMemories,
+  withMemoryStore,
+  isMemoryCorruptionError,
+  isMemoryLockError,
 } from './memory.server'
 import { mentionForPath, sourceReferenceFor } from './memory-references.server'
 
@@ -41,6 +45,103 @@ describe('memory store', () => {
     const store = await recoverMemoryStore(databasePath)
     await expect(store.all<{ count: bigint }>('SELECT count(*) AS count FROM memories')).resolves.toEqual([{ count: 0n }])
     await store.close()
+  })
+
+  it('moves a stale write-ahead log aside with the corrupt database', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'margin-memory-'))
+    temporaryDirectories.push(directory)
+    const databasePath = join(directory, 'memory.duckdb')
+    await writeFile(databasePath, 'not a duckdb database')
+    await writeFile(`${databasePath}.wal`, 'stale log')
+
+    const store = await recoverMemoryStore(databasePath)
+    await expect(store.all<{ count: bigint }>('SELECT count(*) AS count FROM memories')).resolves.toEqual([{ count: 0n }])
+    await store.close()
+
+    const files = await readdir(directory)
+    expect(files.some(file => file.startsWith('memory.duckdb.corrupt-') && file.endsWith('.wal'))).toBe(true)
+    expect(files.some(file => file.startsWith('memory.duckdb.corrupt-') && !file.endsWith('.wal'))).toBe(true)
+  })
+
+  it('serializes store access for the same database path', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'margin-memory-'))
+    temporaryDirectories.push(directory)
+    const databasePath = join(directory, 'memory.duckdb')
+    const events: string[] = []
+
+    const first = withMemoryStore(databasePath, async store => {
+      events.push('first-start')
+      await store.all('SELECT 1')
+      await new Promise(resolve => setTimeout(resolve, 25))
+      events.push('first-end')
+    })
+    const second = withMemoryStore(databasePath, async () => {
+      events.push('second-start')
+      events.push('second-end')
+    })
+
+    await Promise.all([first, second])
+    expect(events).toEqual(['first-start', 'first-end', 'second-start', 'second-end'])
+  })
+
+  it('classifies transient locks separately from corruption', () => {
+    const lock = new Error('Could not set lock on file "/data/memory.duckdb": Conflicting lock is held in another process')
+    expect(isMemoryLockError(lock)).toBe(true)
+    expect(isMemoryCorruptionError(lock)).toBe(false)
+    expect(isMemoryCorruptionError(new Error('Could not read enough bytes from file "/data/memory.duckdb"'))).toBe(true)
+    expect(isMemoryCorruptionError(new Error('The file is not a valid DuckDB database file!'))).toBe(true)
+    expect(isMemoryCorruptionError(new Error('embedding request failed'))).toBe(false)
+  })
+
+  it('never archives source memories when a replacement extraction is empty', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'margin-memory-'))
+    temporaryDirectories.push(directory)
+    const store = await openMemoryStore(join(directory, 'memory.duckdb'))
+    await saveMemory(store, {
+      workspaceKey: 'workspace-a',
+      kind: 'project_context',
+      content: 'An existing durable fact.',
+      embedding: [1, 0],
+      sourceMessage: 'file:notes.md',
+    })
+
+    await expect(replaceSourceMemories(store, {
+      workspaceKey: 'workspace-a',
+      sourceMessage: 'file:notes.md',
+      candidates: [],
+    })).resolves.toBe(0)
+
+    expect((await listMemories(store, { workspaceKey: 'workspace-a' })).map(memory => memory.content))
+      .toEqual(['An existing durable fact.'])
+    await closeMemoryStore(store)
+  })
+
+  it('atomically replaces a source memory set and archives the old one', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'margin-memory-'))
+    temporaryDirectories.push(directory)
+    const store = await openMemoryStore(join(directory, 'memory.duckdb'))
+    await saveMemory(store, {
+      workspaceKey: 'workspace-a',
+      kind: 'project_context',
+      content: 'The old fact.',
+      embedding: [1, 0],
+      sourceMessage: 'file:notes.md',
+    })
+
+    const saved = await replaceSourceMemories(store, {
+      workspaceKey: 'workspace-a',
+      sourceMessage: 'file:notes.md',
+      candidates: [
+        { kind: 'project_context', content: 'The new fact.', embedding: [1, 0] },
+        { kind: 'project_context', content: 'Another new fact.', embedding: [0, 1] },
+      ],
+    })
+    expect(saved).toBe(2)
+    expect((await listMemories(store, { workspaceKey: 'workspace-a' })).map(memory => memory.content).sort())
+      .toEqual(['Another new fact.', 'The new fact.'])
+    const all = await listMemories(store, { workspaceKey: 'workspace-a', includeArchived: true })
+    expect(all.find(memory => memory.content === 'The old fact.')?.archived).toBe(true)
+    await closeMemoryStore(store)
   })
 
   it('formats recalled memories as bounded untrusted context', () => {
