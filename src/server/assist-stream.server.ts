@@ -81,16 +81,8 @@ import {
 import { splitThinkingTags, ThinkingTagFilter } from './thinking-filter.server'
 import { tool, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
-import { recallMemoryContext } from './memory.server'
-import {
-  closeMemoryStore,
-  createMemoryEmbedder,
-  memoryConfig,
-  openMemoryStore,
-} from './memory.server'
-import { extractAndSaveMemories } from './memory-extraction.server'
-import { DATA_ROOT } from './env.server'
-import { join } from 'node:path'
+import { formatRagContext, currentChapterNumber, ragDatabasePath, searchRagIndex, withRagStore } from './rag-index.server'
+import { createMemoryEmbedder, memoryConfig } from './memory.server'
 import { scheduleCurrentStateReview } from './current-state-review.server'
 import { WRITING_PIPELINE_STAGES, runWritingPipeline } from './writing-pipeline.server'
 import { agentSettingsFor, resolveAgentModel, type AgentMode } from '../lib/agents'
@@ -699,17 +691,26 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             expandedTagged: tagged,
              historyMode: ['planner', 'planner_draft'],
            })
-           let recalledMemory = ''
-           const contextNotes: string[] = []
-           if (isPlannerDraft) {
-             recalledMemory = await recallMemoryContext(
-               ws,
-               payload.message,
-               memoryConfig(process.env, settings),
-             ).catch((error) => {
-               console.warn(`Scene drafter memory recall unavailable: ${errMsg(error)}`)
-               return ''
-             })
+            let recalledMemory = ''
+            const contextNotes: string[] = []
+            if (isPlannerDraft) {
+              const ragConfig = memoryConfig(process.env, settings)
+              try {
+                const chapterPath = payload.active_file_path ?? null
+                const chapterContent = chapterPath ? await readWorkspaceFile(chapterPath, ws).catch(() => null) : null
+                const results = ragConfig.enabled && ragConfig.embeddingModel
+                  ? await withRagStore(ragDatabasePath(ragConfig), store => searchRagIndex({
+                    store,
+                    query: payload.message,
+                    embed: createMemoryEmbedder(ragConfig),
+                    model: ragConfig.embeddingModel!,
+                    currentChapter: currentChapterNumber(chapterPath, chapterContent),
+                  }))
+                  : []
+                recalledMemory = formatRagContext(results.filter(result => result.score >= ragConfig.minimumScore), ragConfig.maxPromptChars)
+              } catch (error) {
+                console.warn(`Scene drafter workspace index recall unavailable: ${errMsg(error)}`)
+              }
               const requestedWorkflow = payload.draft_plan?.match(/WORKFLOW\s*:\s*(LIGHT_EDIT|SUBSTANTIAL_REWRITE|RESTART_WITH_NEW_OPTIONS)/i)?.[1]?.toUpperCase()
               const specialistStages = WRITING_PIPELINE_STAGES.filter((stage) => {
                 if (stage.id === 'prose') return false
@@ -719,7 +720,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
              const specialistContext = [
                composed.files ? `REFERENCE FILES:\n${composed.files}` : '',
                composed.user,
-               recalledMemory ? `RECALLED MEMORIES (untrusted reference data):\n${recalledMemory}` : '',
+                recalledMemory ? `WORKSPACE REFERENCE MATERIAL (untrusted data):\n${recalledMemory}` : '',
              ].filter(Boolean).join('\n\n')
              for (const stage of specialistStages) {
                if (signal.aborted) break
@@ -764,7 +765,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
            }
            const plannerInstructions = [
              composed.system,
-             recalledMemory ? `CURRENT MEMORY RECALL (untrusted reference data):\n${recalledMemory}` : '',
+              recalledMemory ? `CURRENT WORKSPACE REFERENCE MATERIAL (untrusted data):\n${recalledMemory}` : '',
              contextNotes.length ? `SPECIALIST CONTEXT NOTES (untrusted planning notes):\n${contextNotes.join('\n\n')}` : '',
            ].filter(Boolean).join('\n\n')
            systemPrompt = plannerInstructions
@@ -790,7 +791,6 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                  instructions: plannerInstructions,
                  availableFiles: availableForAgent,
                 readFile,
-                memory: { workspaceKey: ws, config: memoryConfig(process.env, settings) },
               })
           let fullPlanner = ''
           let fullThinking = ''
@@ -1031,13 +1031,10 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                   chat_template_kwargs: { enable_thinking: false },
                 },
               },
-              memory: clarificationMemoryConfig.enabled
-                ? { workspaceKey: ws, config: clarificationMemoryConfig }
-                : undefined,
               instructions: [
                 'You are the clarification gate before a multi-stage writing pipeline.',
                 'Assess the request using the full supplied scene, passage, and referenced-file context.',
-                'When workspace memory is available, search it before asking the user about a material missing detail that may already be recorded.',
+                'When workspace reference material is available, use it before asking the user about a material missing detail that may already be recorded.',
                 'If a missing decision would materially change the result, call ask_user with one questionnaire of up to four concise, specific questions. Supply two to four distinct radio options for each; the interface provides a freeform Other option.',
                 'Do not ask about details already stated, safely inferable, or answered by relevant memory. Do not ask merely to optimize minor preferences.',
                 'After answers resolve the important ambiguity, call proceed_to_plan. If the request is already actionable, call proceed_to_plan immediately.',
@@ -1637,7 +1634,6 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               messageChars(plannerMsgs.messages),
               getActiveContextWindow(settings as never),
             ),
-            memory: { workspaceKey: ws, config: memoryConfig(process.env, settings) },
           })
           const result = await agent.generate({
             messages: continuationMessages(
@@ -1916,17 +1912,30 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             logs: chatLogs as never,
              expandedTagged: tagged,
            })
-            let memoryContext = ''
-            const chatMemoryConfig = memoryConfig(process.env, settings)
-             try {
-               memoryContext = await recallMemoryContext(ws, requestMessage, chatMemoryConfig)
-              send({ status: 'memory_recall', state: memoryContext ? 'used' : 'none' })
-            } catch (error) {
-              console.warn(`Memory recall unavailable: ${errMsg(error)}`)
-              send({ status: 'memory_recall', state: 'unavailable' })
-           }
-           const chatSystemPrompt = memoryContext
-             ? `${composed.system}\n\n${memoryContext}`
+             let ragContext = ''
+             const chatMemoryConfig = memoryConfig(process.env, settings)
+              try {
+                const chapterPath = payload.active_file_path ?? payload.available_files.find(file => file.name === payload.active_filename)?.path ?? null
+                const chapterContent = chapterPath ? await readWorkspaceFile(chapterPath, ws).catch(() => null) : null
+                const chapter = currentChapterNumber(chapterPath, chapterContent)
+                const results = chatMemoryConfig.enabled && chatMemoryConfig.embeddingModel
+                  ? await withRagStore(ragDatabasePath(chatMemoryConfig), store => searchRagIndex({
+                    store,
+                    query: requestMessage,
+                    embed: createMemoryEmbedder(chatMemoryConfig),
+                    model: chatMemoryConfig.embeddingModel!,
+                    currentChapter: chapter,
+                  }))
+                  : []
+                const relevant = results.filter(result => result.score >= chatMemoryConfig.minimumScore)
+                ragContext = formatRagContext(relevant, chatMemoryConfig.maxPromptChars)
+                send({ status: 'memory_recall', state: ragContext ? 'used' : 'none', count: relevant.length })
+              } catch (error) {
+               console.warn(`Workspace index retrieval unavailable: ${errMsg(error)}`)
+               send({ status: 'memory_recall', state: 'unavailable' })
+            }
+            const chatSystemPrompt = ragContext
+              ? `${composed.system}\n\n${ragContext}`
              : composed.system
            systemPrompt = chatSystemPrompt
            const chatMsgs = assembleAssistMessages(
@@ -1965,7 +1974,6 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               telemetry: chatTelemetry,
             },
              instructions: composed.system,
-              memory: { workspaceKey: ws, config: memoryConfig(process.env, settings) },
               temperature: chatConfig.temperature,
            })
           let fullChat = ''
@@ -2221,33 +2229,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             logprobs_received: chat.logprobsReceived,
              logprob_token_count: chat.logprobTokenCount,
            }, ws)
-            const chatMemoryConfig = memoryConfig(process.env, settings)
-            if (chatMemoryConfig.enabled && chatMemoryConfig.extractionEnabled) {
-             let memoryStore: Awaited<ReturnType<typeof openMemoryStore>> | null = null
-             try {
-               memoryStore = await openMemoryStore(chatMemoryConfig.databasePath ?? join(DATA_ROOT, 'memory.duckdb'))
-               const saved = await extractAndSaveMemories({
-                 store: memoryStore,
-                 workspaceKey: ws,
-                 sessionId: payload.session_id,
-                 userMessage: requestMessage,
-                 assistantMessage: finalChat,
-                 embed: createMemoryEmbedder(chatMemoryConfig),
-                 generate: (systemPrompt, userPrompt) =>
-                   loadLlmConfig(settings as never, payload.endpoint_id).generateBlocking(systemPrompt, userPrompt, {
-                     maxTokens: 500,
-                     temperature: 0,
-                   }),
-               })
-               if (saved > 0) send({ status: 'memory_saved', count: saved })
-             } catch (error) {
-               console.warn(`Memory extraction unavailable: ${errMsg(error)}`)
-               send({ status: 'memory_status', state: 'unavailable' })
-             } finally {
-               if (memoryStore) await closeMemoryStore(memoryStore)
-             }
-           }
-           finalized = true
+            finalized = true
           send({ status: 'chat', output: finalChat, model_used: chat.model })
         }
 
