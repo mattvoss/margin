@@ -57,6 +57,22 @@ export interface RagStore {
 
 export type RagEmbedder = (text: string) => Promise<number[]>
 
+function validateVector(value: unknown): asserts value is number[] {
+  if (!Array.isArray(value) || value.length === 0 || value.some(entry => typeof entry !== 'number' || !Number.isFinite(entry))) {
+    throw new Error('Embedding provider returned an invalid vector.')
+  }
+}
+
+function parseStoredVector(value: unknown): number[] {
+  if (typeof value !== 'string') return []
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return Array.isArray(parsed) ? parsed.map(Number) : []
+  } catch {
+    return []
+  }
+}
+
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS rag_documents (
     file_path VARCHAR PRIMARY KEY,
@@ -320,7 +336,11 @@ export async function syncWorkspaceIndex(input: {
       }
       const chunks = parseWorkspaceDocument(path, content)
       const embedded: Array<{ chunk: ParsedChunk; vector: number[] }> = []
-      for (const chunk of chunks) embedded.push({ chunk, vector: await input.embed(chunk.text) })
+      for (const chunk of chunks) {
+        const vector = await input.embed(chunk.text)
+        validateVector(vector)
+        embedded.push({ chunk, vector })
+      }
       await input.store.run('BEGIN TRANSACTION')
       try {
         await input.store.run('DELETE FROM rag_chunks WHERE file_path = ?', path)
@@ -339,7 +359,7 @@ export async function syncWorkspaceIndex(input: {
       for (const { chunk, vector } of embedded) {
           await input.store.run(
             `INSERT INTO rag_chunks (chunk_id, file_path, doc_type, entity_name, chapter_num, pov_character, section_header, text, embedding)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS DOUBLE[]))`,
             chunk.chunkId,
             path,
             chunk.docType,
@@ -348,7 +368,7 @@ export async function syncWorkspaceIndex(input: {
             chunk.povCharacter,
             chunk.sectionHeader,
             chunk.text,
-            vector,
+            JSON.stringify(vector),
           )
         }
         await input.store.run('COMMIT')
@@ -457,7 +477,7 @@ export async function searchRagIndex(input: {
   const query = input.query.trim()
   if (!query) return []
   const queryVector = await input.embed(query)
-  if (!queryVector.length || queryVector.some(value => !Number.isFinite(value))) throw new Error('Embedding provider returned an invalid query vector.')
+  validateVector(queryVector)
   const rows = input.currentChapter == null
     ? await input.store.all<Record<string, unknown>>(
       'SELECT file_path, doc_type, entity_name, chapter_num, section_header, text, embedding FROM rag_chunks',
@@ -475,7 +495,7 @@ export async function searchRagIndex(input: {
   }
   const terms = new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
   const scored = rows.map(row => {
-    const vector = Array.isArray(row.embedding) ? row.embedding.map(Number) : []
+    const vector = Array.isArray(row.embedding) ? row.embedding.map(Number) : parseStoredVector(row.embedding)
     const text = String(row.text)
     const lexicalHits = [...terms].filter(term => text.toLowerCase().includes(term)).length
     const bm25Proxy = terms.size ? lexicalHits / terms.size : 0

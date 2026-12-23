@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { classifyDocument, currentChapterNumber, formatRagContext, openRagStore, parseWorkspaceDocument, searchRagIndex, type RagStore } from './rag-index.server'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { classifyDocument, currentChapterNumber, formatRagContext, openRagStore, parseWorkspaceDocument, searchRagIndex, syncWorkspaceIndex, type RagStore } from './rag-index.server'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -47,6 +47,32 @@ Second scene.`)
     }])
     expect(context).toContain('untrusted data')
     expect(context).toContain('[Source: Ironhold / Chapter 2 / Scene 1 — chapters/chapter-2.md]')
+  })
+})
+
+describe('DuckDB embedding parameter binding', () => {
+  it('stores vectors via a typed DOUBLE[] cast instead of an inferred ANY parameter', async () => {
+    const calls: Array<{ sql: string; params: unknown[] }> = []
+    const store = {
+      all: async () => [],
+      run: async (sql: string, ...params: unknown[]) => { calls.push({ sql, params }) },
+      close: async () => undefined,
+    } as unknown as RagStore
+    const workspaceDir = await mkdtemp(join(tmpdir(), 'margin-rag-vector-'))
+    await writeFile(join(workspaceDir, 'chapter-1.md'), 'A short chapter about a gate.')
+    const config = {
+      enabled: true, extractionEnabled: false, databasePath: undefined,
+      embeddingUrl: undefined, embeddingApiKey: undefined, embeddingModel: 'test-model',
+      topK: 5, minimumScore: 0, maxPromptChars: 1000,
+    }
+    try {
+      await syncWorkspaceIndex({ workspaceDir, store, config, embed: async () => [0.2, 0.8] })
+      const insert = calls.find(call => call.sql.includes('INSERT INTO rag_chunks'))
+      expect(insert?.sql).toContain('CAST(? AS DOUBLE[])')
+      expect(insert?.params.at(-1)).toBe('[0.2,0.8]')
+    } finally {
+      await rm(workspaceDir, { recursive: true, force: true })
+    }
   })
 })
 
