@@ -4,7 +4,7 @@ import { createMemoryEmbedder, memoryConfig } from '../server/memory.server'
 import { listIndexableTextFiles, requestSettings, requestWorkspaceDir } from '../server/storage.server'
 import { getRagStatus, listRagDocuments, ragDatabasePath, syncWorkspaceIndex, withRagStore } from '../server/rag-index.server'
 
-export const Route = createFileRoute('/api/rag/index')({
+export const Route = createFileRoute('/api/rag/index/')({
   server: { handlers: {
     GET: async ({ request }) => {
       const workspace = await requestWorkspaceDir(request)
