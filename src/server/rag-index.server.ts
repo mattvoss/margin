@@ -81,6 +81,29 @@ const SCHEMA = `
   );
 `
 
+/**
+ * One-time cleanup for deployments upgrading from the former extracted-memory
+ * store. The RAG database is now the sole index: if a legacy database exists,
+ * clear its memory rows and mentions on first RAG-store startup. This never
+ * touches workspace source files or the new rag_documents/rag_chunks tables.
+ */
+async function removeLegacyMemories(connection: DuckDBConnection): Promise<void> {
+  try {
+    const tables = await all<{ table_name: string }>(connection, `
+      SELECT table_name FROM information_schema.tables
+      WHERE table_schema = 'main' AND table_name IN ('memories', 'memory_mentions')
+    `)
+    const names = new Set(tables.map(table => table.table_name))
+    if (names.has('memory_mentions')) await run(connection, 'DELETE FROM memory_mentions')
+    if (names.has('memories')) await run(connection, 'DELETE FROM memories')
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Could not remove legacy workspace memories:')) throw error
+    // Legacy databases can have older/partial schemas; surface failures rather
+    // than silently claiming cleanup succeeded.
+    throw new Error(`Could not remove legacy workspace memories: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 function quoteParams(params: unknown[]): DuckDBValue[] {
   return params as DuckDBValue[]
 }
@@ -112,6 +135,7 @@ export async function openRagStore(path = join(DATA_ROOT, 'novel_rag.duckdb')): 
     for (const statement of SCHEMA.split(';').map(part => part.trim()).filter(Boolean)) {
       await run(connection, statement)
     }
+    await removeLegacyMemories(connection)
   } catch (error) {
     await close(connection, instance)
     throw error

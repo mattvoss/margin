@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { classifyDocument, currentChapterNumber, formatRagContext, parseWorkspaceDocument, searchRagIndex, type RagStore } from './rag-index.server'
+import { classifyDocument, currentChapterNumber, formatRagContext, openRagStore, parseWorkspaceDocument, searchRagIndex, type RagStore } from './rag-index.server'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 describe('RAG document parsing', () => {
   it('classifies by path and falls back to document', () => {
@@ -68,5 +71,34 @@ describe('RAG hybrid retrieval', () => {
     })
     expect(results.map(result => result.docType)).toEqual(['character', 'chapter'])
     expect(results.some(result => result.chapterNum === 9)).toBe(false)
+  })
+})
+
+describe('legacy memory cleanup', () => {
+  it('removes legacy memories on RAG store startup while preserving RAG tables', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'margin-rag-cleanup-'))
+    const databasePath = join(dir, 'legacy.duckdb')
+    const { DuckDBInstance } = await import('@duckdb/node-api')
+    const instance = await DuckDBInstance.create(databasePath)
+    const connection = await instance.connect()
+    await connection.run(`CREATE TABLE memories (memory_id VARCHAR, content VARCHAR)`)
+    await connection.run(`INSERT INTO memories VALUES ('legacy-id', 'old extracted memory')`)
+    await connection.run(`CREATE TABLE memory_mentions (memory_id VARCHAR, file_path VARCHAR)`)
+    await connection.run(`INSERT INTO memory_mentions VALUES ('legacy-id', 'chapters/old.md')`)
+    connection.disconnectSync()
+    instance.closeSync()
+
+    try {
+      const store = await openRagStore(databasePath)
+      const oldMemories = await store.all('SELECT * FROM memories')
+      const oldMentions = await store.all('SELECT * FROM memory_mentions')
+      const ragTables = await store.all(`SELECT table_name FROM information_schema.tables WHERE table_name IN ('rag_documents', 'rag_chunks')`)
+      expect(oldMemories).toEqual([])
+      expect(oldMentions).toEqual([])
+      expect(ragTables.map(row => row.table_name).sort()).toEqual(['rag_chunks', 'rag_documents'])
+      await store.close()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
