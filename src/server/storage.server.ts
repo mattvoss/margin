@@ -89,6 +89,7 @@ import { homedir } from 'node:os';
 import {
   basename,
   dirname,
+  extname,
   isAbsolute,
   join,
   posix,
@@ -689,18 +690,29 @@ async function loadManifest(manifestAbsPath: string): Promise<Record<string, str
   return mapping;
 }
 
-async function collectMarkdownFiles(dir: string, root: string, out: string[]): Promise<void> {
+const INDEXABLE_TEXT_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.text']);
+
+async function collectIndexableTextFiles(dir: string, root: string, out: string[]): Promise<void> {
   const entries = await readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name === 'outputs') continue;
-      await collectMarkdownFiles(full, root, out);
-    } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+      if (entry.name === 'outputs' || entry.name === 'node_modules' || entry.name === '.git') continue;
+      await collectIndexableTextFiles(full, root, out);
+    } else if (entry.isFile() && INDEXABLE_TEXT_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
       out.push(posixRel(full, root));
     }
   }
+}
+
+/** Recursively list eligible Markdown/text paths under the active workspace. */
+export async function listIndexableTextFiles(workspaceDir?: string): Promise<string[]> {
+  const ws = await resolveWorkspace(workspaceDir);
+  const root = resolve(ws);
+  const paths: string[] = [];
+  await collectIndexableTextFiles(root, root, paths);
+  return paths.sort();
 }
 
 /** Recursively list safe, workspace-relative Markdown paths. */
@@ -708,7 +720,7 @@ export async function listMarkdownFiles(workspaceDir?: string): Promise<string[]
   const ws = await resolveWorkspace(workspaceDir);
   const root = resolve(ws);
   const paths: string[] = [];
-  await collectMarkdownFiles(root, root, paths);
+  await collectIndexableTextFiles(root, root, paths);
   return paths.sort();
 }
 

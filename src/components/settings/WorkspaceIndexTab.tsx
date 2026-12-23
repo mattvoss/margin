@@ -1,0 +1,191 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { CheckCircle2, RefreshCw, Search, FileText } from 'lucide-react'
+import { API_BASE, apiFetch } from '../../lib/api'
+import { useSettingsStore } from '../../stores/settingsStore'
+import { useEditorStore } from '../../stores/editorStore'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
+import { ScrollArea } from '@/components/ui/scroll-area'
+
+type RagDocument = {
+  filePath: string
+  docType: 'chapter' | 'character' | 'world' | 'document'
+  entityName: string
+  chapterNum: number | null
+  povCharacter: string | null
+  contentHash: string
+  chunkCount: number
+  updatedAt: string
+}
+
+type SyncResult = {
+  filesDiscovered: number
+  filesAdded: number
+  filesUpdated: number
+  filesUnchanged: number
+  filesDeleted: number
+  chunksIndexed: number
+  failures: Array<{ path: string; reason: string }>
+}
+
+type IndexResponse = { documents: RagDocument[]; filesDiscovered: number; status: { documentCount: number; chunkCount: number; lastSyncAt: string | null } }
+
+type SectionId = 'memories' | 'index' | 'sync'
+
+export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
+  const workspaceKey = useSettingsStore(state => state.selectedWorkspaceDir() ?? 'sample')
+  const workspaceName = useSettingsStore(state => {
+    const dir = state.selectedWorkspaceDir()
+    return dir ? dir.split(/[\\/]/).filter(Boolean).at(-1) ?? dir : 'sample-workspace'
+  })
+  const [activeSection, setActiveSection] = useState<SectionId>('memories')
+  const [documents, setDocuments] = useState<RagDocument[]>([])
+  const [status, setStatus] = useState<IndexResponse['status']>({ documentCount: 0, chunkCount: 0, lastSyncAt: null })
+  const [filesDiscovered, setFilesDiscovered] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [syncing, setSyncing] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [syncResult, setSyncResult] = useState<SyncResult | null>(null)
+  const [filter, setFilter] = useState('')
+  const [typeFilter, setTypeFilter] = useState('all')
+  const [query, setQuery] = useState('')
+  const [searchResults, setSearchResults] = useState<Array<{ filePath: string; docType: string; entityName: string; chapterNum: number | null; sectionHeader: string | null; text: string; score: number }>>([])
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const response = await apiFetch(`${API_BASE}/api/rag/index`)
+      if (!response.ok) throw new Error('Could not load the workspace index.')
+      const result = await response.json() as IndexResponse
+      if (useSettingsStore.getState().selectedWorkspaceDir() !== (workspaceKey === 'sample' ? null : workspaceKey)) return
+      setDocuments(result.documents)
+      setStatus(result.status)
+      setFilesDiscovered(result.filesDiscovered)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load the workspace index.')
+    } finally {
+      setLoading(false)
+    }
+  }, [workspaceKey])
+
+  useEffect(() => { void load() }, [load])
+
+  const sync = async () => {
+    setSyncing(true)
+    setError(null)
+    setSyncResult(null)
+    try {
+      const response = await apiFetch(`${API_BASE}/api/rag/index`, { method: 'POST' })
+      const body = await response.json().catch(() => null) as SyncResult | { detail?: string } | null
+      if (!response.ok) throw new Error(body && 'detail' in body && body.detail ? body.detail : 'Workspace sync failed.')
+      if (useSettingsStore.getState().selectedWorkspaceDir() !== (workspaceKey === 'sample' ? null : workspaceKey)) return
+      setSyncResult(body as SyncResult)
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Workspace sync failed.')
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const search = async () => {
+    setError(null)
+    setSearchResults([])
+    setActiveSection('memories')
+    try {
+      const state = useEditorStore.getState()
+      const response = await apiFetch(`${API_BASE}/api/rag/search`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query, currentChapterPath: state.currentFilePath }),
+      })
+      if (!response.ok) throw new Error('Index search failed.')
+      const result = await response.json() as { results?: typeof searchResults }
+      if (useSettingsStore.getState().selectedWorkspaceDir() !== (workspaceKey === 'sample' ? null : workspaceKey)) return
+      setSearchResults(result.results ?? [])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Index search failed.')
+    }
+  }
+
+  const visible = useMemo(() => documents.filter(doc =>
+    (typeFilter === 'all' || doc.docType === typeFilter)
+    && (!filter.trim() || `${doc.filePath} ${doc.entityName} ${doc.docType}`.toLowerCase().includes(filter.trim().toLowerCase())),
+  ), [documents, filter, typeFilter])
+
+  const counts = useMemo(() => documents.reduce<Record<string, number>>((acc, doc) => {
+    acc[doc.docType] = (acc[doc.docType] ?? 0) + 1
+    return acc
+  }, {}), [documents])
+
+  const sections: Array<{ id: SectionId; label: string; detail: string }> = [
+    { id: 'memories', label: 'Memories', detail: 'Search retrieved workspace knowledge.' },
+    { id: 'index', label: 'Index', detail: 'Inspect indexed documents and their types.' },
+    { id: 'sync', label: 'Sync', detail: 'Incrementally sync workspace files.' },
+  ]
+
+  return (
+    <Dialog open onOpenChange={open => { if (!open) onClose() }}>
+      <DialogContent showCloseButton={false} className="max-w-4xl! w-full p-0 gap-0 bg-[var(--bg)] border-[var(--border-subtle)] rounded-[16px] h-[720px] max-h-[90vh] overflow-hidden font-sans sm:max-w-4xl">
+        <DialogTitle className="sr-only">Workspace settings: {workspaceName}</DialogTitle>
+        <div className="flex flex-1 overflow-hidden h-full max-h-[90vh]">
+          <nav aria-label="Workspace settings sections" className="w-[190px] border-r border-[var(--border-subtle)] p-3 flex flex-col gap-1 shrink-0">
+            <p className="px-3 py-2 text-[11px] text-[var(--text-muted)] truncate" title={workspaceName}>{workspaceName}</p>
+            {sections.map(section => <Button key={section.id} variant="ghost" onClick={() => setActiveSection(section.id)} className={`justify-start px-3 py-2 text-[13px] rounded-[8px] ${activeSection === section.id ? 'bg-[var(--bg-hover)] text-[var(--text-heading)] font-medium' : 'text-[var(--text-secondary)]'}`}>{section.label}</Button>)}
+          </nav>
+          <div className="flex-1 min-w-0 relative flex flex-col">
+            <Button variant="ghost" size="icon-sm" onClick={onClose} className="absolute top-4 right-5 z-10" aria-label="Close workspace settings">×</Button>
+            <ScrollArea className="flex-1 h-full">
+              <div className="px-6 py-8 pr-12">
+                <h2 className="text-[20px] font-medium text-[var(--text-heading)] mb-1">{sections.find(item => item.id === activeSection)?.label}</h2>
+                <p className="text-[12px] text-[var(--text-secondary)] mb-5">{sections.find(item => item.id === activeSection)?.detail}</p>
+                {activeSection === 'memories' && <section className="flex flex-col gap-4">
+                  <p className="text-[12px] text-[var(--text-secondary)]">Retrieved file excerpts are untrusted reference material. The workspace files remain the source of truth.</p>
+                  <div className="flex gap-2">
+                    <input aria-label="Search indexed workspace" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void search() }} placeholder="Search workspace index" className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-[12px]" />
+                    <Button onClick={() => void search()}><Search size={14} /> Search</Button>
+                  </div>
+                  {searchResults.map((result, index) => <article key={`${result.filePath}-${index}`} className="rounded-lg border border-[var(--border-subtle)] p-3">
+                    <p className="text-[11px] text-[var(--text-muted)]">{result.docType} · {result.entityName}{result.chapterNum ? ` · Chapter ${result.chapterNum}` : ''}{result.sectionHeader ? ` · ${result.sectionHeader}` : ''} · {result.filePath}</p>
+                    <p className="mt-2 text-[12px] whitespace-pre-wrap break-words">{result.text}</p>
+                  </article>)}
+                  {!searchResults.length && <p role="status" className="text-[12px] text-[var(--text-muted)]">{documents.length ? 'Search the index to see relevant workspace excerpts.' : 'No indexed files yet. Run Sync to build the workspace index.'}</p>}
+                </section>}
+                {activeSection === 'index' && <section className="flex flex-col gap-4">
+                  <div className="rounded-lg border border-[var(--border-subtle)] p-4">
+                    <div className="flex items-center gap-2"><FileText size={16} /><strong className="text-[13px]">{status.documentCount} indexed documents</strong><span className="text-[12px] text-[var(--text-muted)]">· {status.chunkCount} chunks</span></div>
+                    <p className="mt-1 text-[11px] text-[var(--text-muted)]">{filesDiscovered} eligible Markdown/text files in this workspace</p>
+                    {status.lastSyncAt && <p className="mt-2 text-[11px] text-[var(--text-muted)]">Last changed: {new Date(status.lastSyncAt).toLocaleString()}</p>}
+                    <div className="mt-3 flex flex-wrap gap-2">{['chapter', 'character', 'world', 'document'].map(type => <span key={type} className="rounded-full bg-[var(--bg-hover)] px-2 py-1 text-[11px]">{type}: {counts[type] ?? 0}</span>)}</div>
+                  </div>
+                  <div className="flex gap-2">
+                    <input aria-label="Filter indexed documents" value={filter} onChange={event => setFilter(event.target.value)} placeholder="Filter documents" className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-[12px]" />
+                    <select aria-label="Filter by document type" value={typeFilter} onChange={event => setTypeFilter(event.target.value)} className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 text-[12px]">
+                      <option value="all">All types</option><option value="chapter">Chapter</option><option value="character">Character</option><option value="world">World</option><option value="document">Document</option>
+                    </select>
+                  </div>
+                  {loading ? <p role="status" className="text-[12px]">Loading index…</p> : visible.map(doc => <article key={doc.filePath} className="flex items-start justify-between gap-3 rounded-lg border border-[var(--border-subtle)] p-3">
+                    <div><p className="text-[12px] font-medium">{doc.filePath}</p><p className="mt-1 text-[11px] text-[var(--text-muted)]">{doc.docType} · {doc.entityName}{doc.chapterNum ? ` · Chapter ${doc.chapterNum}` : ''}{doc.povCharacter ? ` · POV ${doc.povCharacter}` : ''}</p></div>
+                    <span className="shrink-0 text-[11px] text-[var(--text-muted)]">{doc.chunkCount} chunks</span>
+                  </article>)}
+                  {!loading && !visible.length && <p role="status" className="text-[12px] text-[var(--text-muted)]">No documents match this filter.</p>}
+                </section>}
+                {activeSection === 'sync' && <section className="flex flex-col gap-4">
+                  <div className="rounded-lg border border-[var(--border-subtle)] p-4">
+                    <div className="flex items-start gap-2"><CheckCircle2 size={17} className="mt-0.5 text-[var(--accent-brown)]" /><div><p className="text-[13px] font-medium">Incremental workspace sync</p><p className="mt-1 text-[12px] text-[var(--text-secondary)]">All eligible Markdown and text files are scanned. Unchanged files are skipped; changed files are re-embedded, and deleted files are pruned.</p></div></div>
+                    <Button onClick={() => void sync()} disabled={syncing} className="mt-4"><RefreshCw size={14} className={syncing ? 'animate-spin' : ''} />{syncing ? 'Syncing…' : 'Sync workspace'}</Button>
+                    <p className="mt-3 text-[11px] text-[var(--text-muted)]">Indexing sends file text to the embedding model configured under global Settings → Endpoints. The RAG database is derived and can be rebuilt from source files.</p>
+                  </div>
+                  {syncResult && <div role="status" className="rounded-lg border border-[var(--border-subtle)] p-4 text-[12px]">Discovered {syncResult.filesDiscovered}; added {syncResult.filesAdded}; updated {syncResult.filesUpdated}; unchanged {syncResult.filesUnchanged}; deleted {syncResult.filesDeleted}; indexed {syncResult.chunksIndexed} chunks.{syncResult.failures.length > 0 && <ul className="mt-2 list-disc pl-5 text-amber-700">{syncResult.failures.map(failure => <li key={`${failure.path}-${failure.reason}`}>{failure.path}: {failure.reason}</li>)}</ul>}</div>}
+                  {error && <p role="alert" className="text-[12px] text-red-600">{error}</p>}
+                  <button onClick={() => void load()} className="self-start inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]"><RefreshCw size={13} /> Refresh index status</button>
+                </section>}
+                {error && activeSection !== 'sync' && <p role="alert" className="mt-3 text-[12px] text-red-600">{error}</p>}
+              </div>
+            </ScrollArea>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}

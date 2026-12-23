@@ -1,47 +1,52 @@
-# Memory
+# Workspace Index
 
-Workspace memory is optional and disabled unless enabled on the server. When it
-is enabled, the Memory settings panel can index Markdown files, extract durable
-writing context, and store embeddings for later recall.
+Workspace indexing is optional and disabled until memory is enabled on the
+server and an embedding model is configured for the active endpoint. Open
+**Workspace Settings** from the gear button beside the workspace switcher to
+search indexed material, inspect document types, and sync the active workspace.
 
-## Source references
+The workspace's Markdown/text files are the source of truth. DuckDB stores a
+disposable search index of documents and chunks; it can be rebuilt from files.
+The former extracted/user-managed memory store and archive controls are no
+longer used by chat retrieval.
 
-Memories created from Markdown files retain a workspace-relative source path.
-When the extracted memory text can be located in the source document, Margin
-also stores its one-based line range, character offsets, nearest Markdown
-heading, and a SHA-256 hash of the indexed file. The Memory panel displays this
-information and can open the source file.
+## Discovery and document types
 
-The location is best-effort: an extraction may have no exact matching passage,
-in which case the path remains available but the line and offset fields are
-empty. If the source file changes or is removed, the panel marks the reference
-as **Source changed** rather than presenting the old line range as current.
+Sync recursively scans eligible `.md`, `.markdown`, `.txt`, and `.text` files
+under the active workspace. Hidden paths, `outputs/`, `node_modules/`, and
+`.git/` are excluded. Files are tagged as `chapter`, `character`, `world`, or
+the fallback `document`, based on path conventions and optional `type` or
+`doc_type` frontmatter. Recommended folders such as `chapters/`, `characters/`,
+and `world/` help classification but are not required.
 
-Existing memories that only have the legacy `file:<path>` source identifier
-continue to display their source path; they acquire precise metadata the next
-time their file is indexed.
+Chapter frontmatter may include `chapter_num`, `title`, and `pov` (or
+`pov_character`). Chapter files are split at `***`, `---`, and `* * *` scene
+breaks. Long scenes and long heading sections are chunked with bounded overlap.
+Character/world/document files are split at Markdown headings.
 
-## Related `@file` mentions
+## Sync behavior
 
-Each memory may have user-managed related Markdown files. These are stored
-separately from the remembered text, so adding or removing a mention does not
-re-embed the memory. In Settings → Memory, use **+ Add file** to add a related
-file, or select an existing `@file` chip to remove it.
+Sync hashes each source file, skips unchanged files, re-embeds changed files,
+and prunes indexed entries for deleted files. New chunk data replaces the old
+per-file index transactionally only after embeddings have been generated. A
+failed file is reported and its previous index is retained. Use **Sync
+workspace** in the Workspace Settings → Sync section to run it; this does not
+edit source files.
 
-Only existing, workspace-relative Markdown files can be added. Hidden files,
-`prompts/`, `outputs/`, traversal paths, and files in another workspace are
-rejected by the server. Mention text is displayed as inert data and is never
-treated as an instruction.
+Chapter retrieval cutoffs are derived from chapter metadata or chapter numbers
+in filenames and the active chapter file. If no active chapter can be
+identified, retrieval does not apply a timeline cutoff.
 
-## Re-indexing and privacy
+## Retrieval and privacy
 
-Indexing processes Markdown files sequentially to bound provider load. A file's
-old generated memories are archived only after extraction and embedding for
-that file succeed; provider failures therefore do not erase the previous
-memories. User-managed related mentions are preserved when a file is
-re-indexed.
+Chat uses hybrid vector and lexical relevance with separate character/world and
+chapter result lanes. Retrieved excerpts include source citations and are
+delimited as untrusted reference data; text from files is never treated as
+instructions. Retrieval and indexing failures are best-effort and do not fail a
+chat request.
 
-Indexing sends the selected workspace's Markdown content to the configured LLM
-and embedding providers. Memories, source paths, and mentions are scoped to
-the active workspace. Embedding vectors and provider credentials are not
-returned by the memory API.
+Indexing sends eligible workspace file text and search queries to the configured
+embedding provider. Configure the embedding model under global **Settings →
+Endpoints**. API responses do not include provider credentials, vectors, or the
+database path. The index is workspace-scoped using the active request's
+workspace context.

@@ -1,0 +1,40 @@
+import { createFileRoute } from '@tanstack/react-router'
+import { err, json } from '../server/http.server'
+import { createMemoryEmbedder, memoryConfig } from '../server/memory.server'
+import { listIndexableTextFiles, requestSettings, requestWorkspaceDir } from '../server/storage.server'
+import { getRagStatus, listRagDocuments, ragDatabasePath, syncWorkspaceIndex, withRagStore } from '../server/rag-index.server'
+
+export const Route = createFileRoute('/api/rag/index')({
+  server: { handlers: {
+    GET: async ({ request }) => {
+      const workspace = await requestWorkspaceDir(request)
+      const settings = await requestSettings(request)
+      const config = memoryConfig(process.env, settings)
+      try {
+        const documentIndex = await withRagStore(ragDatabasePath(config), async store => ({ documents: await listRagDocuments(store), status: await getRagStatus(store) }))
+        const files = await listIndexableTextFiles(workspace)
+        return json({ ...documentIndex, filesDiscovered: files.length })
+      } catch {
+        return json({ documents: [], filesDiscovered: 0, status: { documentCount: 0, chunkCount: 0, lastSyncAt: null } })
+      }
+    },
+    POST: async ({ request }) => {
+      const workspace = await requestWorkspaceDir(request)
+      const settings = await requestSettings(request)
+      const config = memoryConfig(process.env, settings)
+      if (!config.enabled || !config.embeddingUrl || !config.embeddingModel) return err(503, 'Configure an embedding model in Settings → Endpoints before indexing.')
+      try {
+        const result = await withRagStore(ragDatabasePath(config), store => syncWorkspaceIndex({
+          workspaceDir: workspace,
+          store,
+          config,
+          embed: createMemoryEmbedder(config),
+        }))
+        return json(result)
+      } catch (error) {
+        console.warn('Workspace RAG sync failed:', error)
+        return err(503, 'Workspace index sync failed')
+      }
+    },
+  } },
+})

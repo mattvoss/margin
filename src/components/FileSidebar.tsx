@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
-import { FileText, Loader, Check, ChevronDown, FilePlus, FolderPlus, MoreHorizontal, Pencil, Trash2, Brain } from 'lucide-react'
+import { FileText, Loader, Check, ChevronDown, FilePlus, FolderPlus, MoreHorizontal, Pencil, Trash2, Settings2 } from 'lucide-react'
 import { useEditorStore, type FileEntry } from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { toast } from '../stores/toastStore'
@@ -195,11 +195,9 @@ function FolderRowMenu({ folder, onNewFile, onNewFolder, onRename, onDelete }: {
   )
 }
 
-function FileRowMenu({ onRename, onDelete, onAddToMemories, addingToMemories }: {
+function FileRowMenu({ onRename, onDelete }: {
   onRename: () => void
   onDelete: () => void
-  onAddToMemories: () => void
-  addingToMemories: boolean
 }) {
   return (
     <DropdownMenu modal={false}>
@@ -215,10 +213,6 @@ function FileRowMenu({ onRename, onDelete, onAddToMemories, addingToMemories }: 
         }
       />
       <DropdownMenuContent align="end" className="w-40 bg-[var(--bg-elevated)] border-[var(--border-sidebar)]/70">
-        <DropdownMenuItem onClick={onAddToMemories} disabled={addingToMemories} className="text-[11px]">
-          <Brain className="w-3.5 h-3.5" strokeWidth={2} />
-          {addingToMemories ? 'Adding…' : 'Add to Memories'}
-        </DropdownMenuItem>
         <DropdownMenuItem onClick={onRename} className="text-[11px]">
           <Pencil className="w-3.5 h-3.5" strokeWidth={2} />
           Rename
@@ -238,12 +232,14 @@ export function FileSidebar({
   setFilesPanelOpen,
   aiPanelOpen,
   setAiPanelOpen,
+  onOpenWorkspaceSettings,
 }: {
   onSaveCurrentFile?: () => Promise<void>
   filesPanelOpen?: boolean
   setFilesPanelOpen?: (open: boolean) => void
   aiPanelOpen?: boolean
   setAiPanelOpen?: (open: boolean) => void
+  onOpenWorkspaceSettings?: () => void
 }) {
   const {
     workspaceDir, setWorkspaceDir,
@@ -265,7 +261,6 @@ export function FileSidebar({
   const [showLayoutDropdown, setShowLayoutDropdown] = useState(false)
 
   const [showSwitcher, setShowSwitcher] = useState(false)
-  const [addingToMemories, setAddingToMemories] = useState<string | null>(null)
 
   const setCurrentFilePath = useEditorStore((s) => s.setCurrentFilePath)
   const removeFile = useEditorStore((s) => s.removeFile)
@@ -367,24 +362,6 @@ export function FileSidebar({
     }
     await useEditorStore.getState().openFile(path)
   }, [onSaveCurrentFile])
-
-  const handleAddToMemories = useCallback(async (path: string) => {
-    setAddingToMemories(path)
-    try {
-      const response = await apiFetch(`${API_BASE}/api/memory/index/file`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path, ...workspacePayload(effectiveWorkspaceDir) }),
-      })
-      const body = await response.json().catch(() => null) as { memoriesSaved?: number; detail?: string } | null
-      if (!response.ok) throw new Error(body?.detail || 'Could not add file to memories.')
-      toast.success(`Added ${body?.memoriesSaved ?? 0} memories from ${path}.`)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not add file to memories.')
-    } finally {
-      setAddingToMemories(null)
-    }
-  }, [effectiveWorkspaceDir])
 
   const handleCreateFile = useCallback(async (folder: string) => {
     const trimmed = await promptDialog({
@@ -704,6 +681,18 @@ export function FileSidebar({
         </div>
         <div className='ml-auto w-1/2 flex justify-end'>
         {workspaceDir && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={onOpenWorkspaceSettings}
+            className="shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-heading)]"
+            title="Workspace settings"
+            aria-label="Workspace settings"
+          >
+            <Settings2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </Button>
+        )}
+        {workspaceDir && (
           <>
             <Button
               variant="ghost"
@@ -792,8 +781,6 @@ export function FileSidebar({
                   onSelect={handleFileClick}
                   onRename={() => handleRenameFile(file.path)}
                   onDelete={() => handleDeleteFile(file.path)}
-                  onAddToMemories={() => void handleAddToMemories(file.path)}
-                  addingToMemories={addingToMemories === file.path}
                 />
               ))}
             </div>
@@ -812,8 +799,6 @@ export function FileSidebar({
               onRenameFile={handleRenameFile}
               onRenameFolder={handleRenameFolder}
               onDeleteFile={handleDeleteFile}
-              onAddToMemories={handleAddToMemories}
-              addingToMemories={addingToMemories}
               onDeleteFolder={handleDeleteFolder}
               guides={[]}
               isLast={i === treeNodes.length - 1}
@@ -934,8 +919,6 @@ function TreeNodeComponent({
   onRenameFile,
   onRenameFolder,
   onDeleteFile,
-  onAddToMemories,
-  addingToMemories,
   onDeleteFolder,
   guides = [],
   isLast = true,
@@ -950,8 +933,6 @@ function TreeNodeComponent({
   onRenameFile: (path: string) => void
   onRenameFolder: (folder: string) => void
   onDeleteFile: (path: string) => void
-  onAddToMemories: (path: string) => void
-  addingToMemories: string | null
   onDeleteFolder: (folder: string) => void
   guides?: boolean[]
   isLast?: boolean
@@ -964,8 +945,6 @@ function TreeNodeComponent({
         onSelect={handleFileClick}
         onRename={() => onRenameFile(node.file.path)}
         onDelete={() => onDeleteFile(node.file.path)}
-        onAddToMemories={() => void onAddToMemories(node.file.path)}
-        addingToMemories={addingToMemories === node.file.path}
         guides={guides}
         isLast={isLast}
       />
@@ -1005,8 +984,6 @@ function TreeNodeComponent({
               onRenameFile={onRenameFile}
               onRenameFolder={onRenameFolder}
               onDeleteFile={onDeleteFile}
-              onAddToMemories={onAddToMemories}
-              addingToMemories={addingToMemories}
               onDeleteFolder={onDeleteFolder}
               guides={[...guides, i < node.children.length - 1]}
               isLast={i === node.children.length - 1}
@@ -1032,8 +1009,6 @@ function FileRow({
   onSelect,
   onRename,
   onDelete,
-  onAddToMemories,
-  addingToMemories,
   guides = [],
   isLast = true,
 }: {
@@ -1042,8 +1017,6 @@ function FileRow({
   onSelect: (path: string) => void
   onRename: () => void
   onDelete: () => void
-  onAddToMemories: () => void
-  addingToMemories: boolean
   guides?: boolean[]
   isLast?: boolean
 }) {
@@ -1076,16 +1049,11 @@ function FileRow({
             <FileIcon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-[var(--text)]' : 'text-[var(--text-secondary)]/60'}`} />
             <span className="truncate font-sans font-medium">{file.name}</span>
           </div>
-          <FileRowMenu onRename={onRename} onDelete={onDelete} onAddToMemories={onAddToMemories} addingToMemories={addingToMemories} />
+          <FileRowMenu onRename={onRename} onDelete={onDelete} />
           </div>
         </div>
       </ContextMenuTrigger>
        <ContextMenuContent className="w-40 bg-[var(--bg-elevated)] border-[var(--border-sidebar)]/70">
-         <ContextMenuItem onClick={onAddToMemories} disabled={addingToMemories} className="text-[11px]">
-           <Brain className="w-3.5 h-3.5" strokeWidth={2} />
-           {addingToMemories ? 'Adding…' : 'Add to Memories'}
-         </ContextMenuItem>
-         <ContextMenuSeparator className="bg-[var(--border-sidebar)]/60" />
          <ContextMenuItem onClick={onRename} className="text-[11px]">
           <Pencil className="w-3.5 h-3.5" strokeWidth={2} />
           Rename

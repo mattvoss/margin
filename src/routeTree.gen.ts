@@ -47,6 +47,8 @@ import { Route as ApiHarnessesIdModelsRouteImport } from './routes/api.harnesses
 import { Route as ApiImagesComfyAnalyzeRouteImport } from './routes/api.images.comfy.analyze'
 import { Route as ApiImagesLogsSplatRouteImport } from './routes/api.images.logs.$'
 import { Route as ApiMemoryIndexFileRouteImport } from './routes/api.memory.index.file'
+import { Route as ApiRagIndexRouteImport } from './routes/api.rag.index'
+import { Route as ApiRagSearchRouteImport } from './routes/api.rag.search'
 import { Route as ApiWorkspaceFilesSplatRouteImport } from './routes/api.workspace.files.$'
 import { Route as ApiWorkspaceFoldersSplatRouteImport } from './routes/api.workspace.folders.$'
 import { Route as ApiWorkspaceMediaSplatRouteImport } from './routes/api.workspace.media.$'
@@ -246,6 +248,16 @@ const ApiMemoryIndexFileRoute = ApiMemoryIndexFileRouteImport.update({
   path: '/index/file',
   getParentRoute: () => ApiMemoryRoute,
 } as any)
+const ApiRagIndexRoute = ApiRagIndexRouteImport.update({
+  id: '/api/rag/index',
+  path: '/api/rag/index',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiRagSearchRoute = ApiRagSearchRouteImport.update({
+  id: '/api/rag/search',
+  path: '/api/rag/search',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiWorkspaceFilesSplatRoute = ApiWorkspaceFilesSplatRouteImport.update({
   id: '/$',
   path: '/$',
@@ -299,6 +311,8 @@ export interface FileRoutesByFullPath {
   '/api/images/logs': typeof ApiImagesLogsRouteWithChildren
   '/api/images/reveal': typeof ApiImagesRevealRoute
   '/api/images/styles': typeof ApiImagesStylesRoute
+  '/api/rag/index': typeof ApiRagIndexRoute
+  '/api/rag/search': typeof ApiRagSearchRoute
   '/api/memory/$id': typeof ApiMemoryIdRoute
   '/api/memory/file': typeof ApiMemoryFileRoute
   '/api/memory/status': typeof ApiMemoryStatusRoute
@@ -346,6 +360,8 @@ export interface FileRoutesByTo {
   '/api/images/logs': typeof ApiImagesLogsRouteWithChildren
   '/api/images/reveal': typeof ApiImagesRevealRoute
   '/api/images/styles': typeof ApiImagesStylesRoute
+  '/api/rag/index': typeof ApiRagIndexRoute
+  '/api/rag/search': typeof ApiRagSearchRoute
   '/api/memory/$id': typeof ApiMemoryIdRoute
   '/api/memory/file': typeof ApiMemoryFileRoute
   '/api/memory/status': typeof ApiMemoryStatusRoute
@@ -394,6 +410,8 @@ export interface FileRoutesById {
   '/api/images/logs': typeof ApiImagesLogsRouteWithChildren
   '/api/images/reveal': typeof ApiImagesRevealRoute
   '/api/images/styles': typeof ApiImagesStylesRoute
+  '/api/rag/index': typeof ApiRagIndexRoute
+  '/api/rag/search': typeof ApiRagSearchRoute
   '/api/memory/$id': typeof ApiMemoryIdRoute
   '/api/memory/file': typeof ApiMemoryFileRoute
   '/api/memory/status': typeof ApiMemoryStatusRoute
@@ -443,6 +461,8 @@ export interface FileRouteTypes {
     | '/api/images/logs'
     | '/api/images/reveal'
     | '/api/images/styles'
+    | '/api/rag/index'
+    | '/api/rag/search'
     | '/api/memory/$id'
     | '/api/memory/file'
     | '/api/memory/status'
@@ -490,6 +510,8 @@ export interface FileRouteTypes {
     | '/api/images/logs'
     | '/api/images/reveal'
     | '/api/images/styles'
+    | '/api/rag/index'
+    | '/api/rag/search'
     | '/api/memory/$id'
     | '/api/memory/file'
     | '/api/memory/status'
@@ -537,6 +559,8 @@ export interface FileRouteTypes {
     | '/api/images/logs'
     | '/api/images/reveal'
     | '/api/images/styles'
+    | '/api/rag/index'
+    | '/api/rag/search'
     | '/api/memory/$id'
     | '/api/memory/file'
     | '/api/memory/status'
@@ -585,6 +609,8 @@ export interface RootRouteChildren {
   ApiImagesLogsRoute: typeof ApiImagesLogsRouteWithChildren
   ApiImagesRevealRoute: typeof ApiImagesRevealRoute
   ApiImagesStylesRoute: typeof ApiImagesStylesRoute
+  ApiRagIndexRoute: typeof ApiRagIndexRoute
+  ApiRagSearchRoute: typeof ApiRagSearchRoute
   ApiWorkspaceBrowseRoute: typeof ApiWorkspaceBrowseRoute
   ApiWorkspaceCreateRoute: typeof ApiWorkspaceCreateRoute
   ApiWorkspaceFilesRoute: typeof ApiWorkspaceFilesRouteWithChildren
@@ -685,6 +711,20 @@ declare module '@tanstack/react-router' {
       path: '/api/images/styles'
       fullPath: '/api/images/styles'
       preLoaderRoute: typeof ApiImagesStylesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/rag/index': {
+      id: '/api/rag/index'
+      path: '/api/rag/index'
+      fullPath: '/api/rag/index'
+      preLoaderRoute: typeof ApiRagIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/rag/search': {
+      id: '/api/rag/search'
+      path: '/api/rag/search'
+      fullPath: '/api/rag/search'
+      preLoaderRoute: typeof ApiRagSearchRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/memory/$id': {
@@ -1058,6 +1098,8 @@ const rootRouteChildren: RootRouteChildren = {
   ApiImagesLogsRoute: ApiImagesLogsRouteWithChildren,
   ApiImagesRevealRoute: ApiImagesRevealRoute,
   ApiImagesStylesRoute: ApiImagesStylesRoute,
+  ApiRagIndexRoute: ApiRagIndexRoute,
+  ApiRagSearchRoute: ApiRagSearchRoute,
   ApiWorkspaceBrowseRoute: ApiWorkspaceBrowseRoute,
   ApiWorkspaceCreateRoute: ApiWorkspaceCreateRoute,
   ApiWorkspaceFilesRoute: ApiWorkspaceFilesRouteWithChildren,

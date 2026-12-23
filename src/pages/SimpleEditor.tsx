@@ -7,6 +7,7 @@ import { useSettingsStore } from '../stores/settingsStore'
 import { useCharactersStore } from '../stores/charactersStore'
 import { toast } from '../stores/toastStore'
 import { SettingsModal } from '../components/SettingsModal'
+import { WorkspaceIndexDialog } from '../components/settings/WorkspaceIndexTab'
 import { API_BASE, apiFetch } from '../lib/api'
 
 
@@ -82,6 +83,7 @@ export default function SimpleEditor() {
   const aiDraggingRef = useRef(false)
 
   const [filesPanelOpen, setFilesPanelOpen] = useState(true)
+  const [showWorkspaceSettings, setShowWorkspaceSettings] = useState(false)
   const [filesPanelWidth, setFilesPanelWidth] = useState(PANEL_DEFAULT_WIDTH)
   const filesDraggingRef = useRef(false)
   const [isResizing, setIsResizing] = useState(false)
@@ -228,6 +230,7 @@ export default function SimpleEditor() {
             setFilesPanelOpen={setFilesPanelOpen}
             aiPanelOpen={panelOpen}
             setAiPanelOpen={setPanelOpen}
+            onOpenWorkspaceSettings={() => setShowWorkspaceSettings(true)}
           />
         </div>
         <div
@@ -307,6 +310,9 @@ export default function SimpleEditor() {
 
       {showSettings && (
         <SettingsModal onClose={() => setShowSettings(false)} />
+      )}
+      {showWorkspaceSettings && (
+        <WorkspaceIndexDialog key={settings?.linked_workspace_dir ?? 'sample'} onClose={() => setShowWorkspaceSettings(false)} />
       )}
     </div>
   )
