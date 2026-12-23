@@ -39,6 +39,17 @@ export interface RagDocumentSummary {
   updatedAt: string
 }
 
+export interface RagChunkSummary {
+  chunkId: string
+  filePath: string
+  docType: DocumentType
+  entityName: string
+  chapterNum: number | null
+  povCharacter: string | null
+  sectionHeader: string | null
+  text: string
+}
+
 export interface RagSearchResult {
   filePath: string
   docType: DocumentType
@@ -451,6 +462,52 @@ export async function listRagDocuments(store: RagStore): Promise<RagDocumentSumm
     chunkCount: Number(row.chunk_count),
     updatedAt: String(row.updated_at),
   }))
+}
+
+export async function listRagChunks(store: RagStore, filePath: string): Promise<RagChunkSummary[]> {
+  const rows = await store.all<Record<string, unknown>>(
+    `SELECT chunk_id, file_path, doc_type, entity_name, chapter_num, pov_character, section_header, text
+     FROM rag_chunks WHERE file_path = ? ORDER BY chunk_id`,
+    filePath,
+  )
+  return rows.map(row => ({
+    chunkId: String(row.chunk_id),
+    filePath: String(row.file_path),
+    docType: String(row.doc_type) as DocumentType,
+    entityName: String(row.entity_name),
+    chapterNum: row.chapter_num == null ? null : Number(row.chapter_num),
+    povCharacter: row.pov_character == null ? null : String(row.pov_character),
+    sectionHeader: row.section_header == null ? null : String(row.section_header),
+    text: String(row.text),
+  }))
+}
+
+/** Remove a single file's indexed document/chunks without touching its source file. */
+export async function deleteRagDocument(store: RagStore, filePath: string): Promise<boolean> {
+  const documents = await store.all<{ file_path: string }>(
+    'SELECT file_path FROM rag_documents WHERE file_path = ?',
+    filePath,
+  )
+  const chunks = await store.all<{ chunk_id: string }>(
+    'SELECT chunk_id FROM rag_chunks WHERE file_path = ?',
+    filePath,
+  )
+  if (!documents.length && !chunks.length) return false
+  await store.run('BEGIN TRANSACTION')
+  try {
+    await store.run('DELETE FROM rag_chunks WHERE file_path = ?', filePath)
+    await store.run('DELETE FROM rag_documents WHERE file_path = ?', filePath)
+    await store.run('COMMIT')
+  } catch (error) {
+    await store.run('ROLLBACK').catch(() => undefined)
+    throw error
+  }
+  try {
+    await store.run("PRAGMA create_fts_index('rag_chunks', 'chunk_id', 'text', overwrite = 1)")
+  } catch (error) {
+    console.warn('Failed to rebuild RAG full-text index after file deletion:', error)
+  }
+  return true
 }
 
 export async function getRagStatus(store: RagStore): Promise<{ documentCount: number; chunkCount: number; lastSyncAt: string | null }> {

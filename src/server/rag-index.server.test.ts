@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyDocument, currentChapterNumber, formatRagContext, openRagStore, parseWorkspaceDocument, searchRagIndex, syncWorkspaceIndex, type RagStore } from './rag-index.server'
+import { classifyDocument, currentChapterNumber, deleteRagDocument, formatRagContext, listRagChunks, openRagStore, parseWorkspaceDocument, searchRagIndex, syncWorkspaceIndex, type RagStore } from './rag-index.server'
 import { listIndexableTextFiles, readRagExclusions, setRagExclusion } from './storage.server'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -48,6 +48,48 @@ Second scene.`)
     }])
     expect(context).toContain('untrusted data')
     expect(context).toContain('[Source: Ironhold / Chapter 2 / Scene 1 — chapters/chapter-2.md]')
+  })
+})
+
+describe('workspace index file inspection and deletion', () => {
+  it('lists chunks for one file and deletes its document and chunks', async () => {
+    const calls: Array<{ sql: string; params: unknown[] }> = []
+    const store = {
+      all: async (sql: string) => {
+        if (sql.includes('FROM rag_chunks WHERE file_path = ?')) {
+          return [{
+            chunk_id: 'chapter-1::scene-1', file_path: 'chapters/chapter-1.md', doc_type: 'chapter',
+            entity_name: 'Arrival', chapter_num: 1, pov_character: 'Elena',
+            section_header: 'Scene 1', text: 'Indexed chapter text.',
+          }]
+        }
+        if (sql.includes('FROM rag_documents WHERE file_path = ?')) {
+          return [{ file_path: 'chapters/chapter-1.md' }]
+        }
+        return []
+      },
+      run: async (sql: string, ...params: unknown[]) => { calls.push({ sql, params }) },
+      close: async () => undefined,
+    } as unknown as RagStore
+
+    expect(await listRagChunks(store, 'chapters/chapter-1.md')).toEqual([{
+      chunkId: 'chapter-1::scene-1', filePath: 'chapters/chapter-1.md', docType: 'chapter',
+      entityName: 'Arrival', chapterNum: 1, povCharacter: 'Elena',
+      sectionHeader: 'Scene 1', text: 'Indexed chapter text.',
+    }])
+    expect(await deleteRagDocument(store, 'chapters/chapter-1.md')).toBe(true)
+    expect(calls.some(call => call.sql === 'DELETE FROM rag_chunks WHERE file_path = ?' && call.params[0] === 'chapters/chapter-1.md')).toBe(true)
+    expect(calls.some(call => call.sql === 'DELETE FROM rag_documents WHERE file_path = ?' && call.params[0] === 'chapters/chapter-1.md')).toBe(true)
+    expect(calls.some(call => call.sql.includes("PRAGMA create_fts_index('rag_chunks'"))).toBe(true)
+  })
+
+  it('reports false when the file has no index entries', async () => {
+    const store = {
+      all: async () => [],
+      run: async () => undefined,
+      close: async () => undefined,
+    } as unknown as RagStore
+    expect(await deleteRagDocument(store, 'chapters/missing.md')).toBe(false)
   })
 })
 

@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { err, errMsg, json, readJson } from '../server/http.server'
 import { createMemoryEmbedder, memoryConfig } from '../server/memory.server'
 import { listIndexableTextFiles, readRagExclusions, requestSettings, requestWorkspaceDir, setRagExclusion } from '../server/storage.server'
-import { getRagStatus, listRagDocuments, ragDatabasePath, syncWorkspaceIndex, withRagStore } from '../server/rag-index.server'
+import { deleteRagDocument, getRagStatus, listRagChunks, listRagDocuments, ragDatabasePath, syncWorkspaceIndex, withRagStore } from '../server/rag-index.server'
 
 export const Route = createFileRoute('/api/rag/index/')({
   server: { handlers: {
@@ -10,6 +10,15 @@ export const Route = createFileRoute('/api/rag/index/')({
       const workspace = await requestWorkspaceDir(request)
       const settings = await requestSettings(request)
       const config = memoryConfig(process.env, settings)
+      const requestedFile = new URL(request.url).searchParams.get('file')?.trim() ?? ''
+      if (requestedFile) {
+        try {
+          const chunks = await withRagStore(ragDatabasePath(config), store => listRagChunks(store, requestedFile))
+          return json({ chunks })
+        } catch {
+          return json({ chunks: [] })
+        }
+      }
       const excludedPaths = await readRagExclusions(workspace)
       try {
         const documentIndex = await withRagStore(ragDatabasePath(config), async store => ({ documents: await listRagDocuments(store), status: await getRagStatus(store) }))
@@ -17,6 +26,25 @@ export const Route = createFileRoute('/api/rag/index/')({
         return json({ ...documentIndex, excludedPaths, filesDiscovered: files.length })
       } catch {
         return json({ documents: [], excludedPaths, filesDiscovered: 0, status: { documentCount: 0, chunkCount: 0, lastSyncAt: null } })
+      }
+    },
+    DELETE: async ({ request }) => {
+      const url = new URL(request.url)
+      let requestedFile = url.searchParams.get('file')?.trim() ?? ''
+      if (!requestedFile) {
+        const body = await readJson(request)
+        if (typeof body.filePath === 'string') requestedFile = body.filePath.trim()
+        else if (typeof body.file === 'string') requestedFile = body.file.trim()
+      }
+      if (!requestedFile) return err(400, 'Provide a workspace file path to delete from the index.')
+      const settings = await requestSettings(request)
+      const config = memoryConfig(process.env, settings)
+      try {
+        const deleted = await withRagStore(ragDatabasePath(config), store => deleteRagDocument(store, requestedFile))
+        return json({ success: true, deleted, filePath: requestedFile })
+      } catch (error) {
+        console.warn('Failed to delete indexed file:', error)
+        return err(500, 'Failed to delete the file index.')
       }
     },
     PATCH: async ({ request }) => {

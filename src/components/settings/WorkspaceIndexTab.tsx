@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, RefreshCw, Search, FileText } from 'lucide-react'
+import { CheckCircle2, ChevronDown, ChevronRight, RefreshCw, Search, FileText, Trash2 } from 'lucide-react'
 import { API_BASE, apiFetch } from '../../lib/api'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useEditorStore } from '../../stores/editorStore'
+import { confirmDialog } from '../../stores/dialogStore'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -16,6 +17,17 @@ type RagDocument = {
   contentHash: string
   chunkCount: number
   updatedAt: string
+}
+
+type RagChunk = {
+  chunkId: string
+  filePath: string
+  docType: RagDocument['docType']
+  entityName: string
+  chapterNum: number | null
+  povCharacter: string | null
+  sectionHeader: string | null
+  text: string
 }
 
 type SyncResult = {
@@ -50,6 +62,10 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
   const [typeFilter, setTypeFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [searchResults, setSearchResults] = useState<Array<{ filePath: string; docType: string; entityName: string; chapterNum: number | null; sectionHeader: string | null; text: string; score: number }>>([])
+  const [expandedFile, setExpandedFile] = useState<string | null>(null)
+  const [chunksByFile, setChunksByFile] = useState<Record<string, RagChunk[]>>({})
+  const [chunksLoading, setChunksLoading] = useState<string | null>(null)
+  const [deletingFile, setDeletingFile] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -70,6 +86,71 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
   }, [workspaceKey])
 
   useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    setExpandedFile(null)
+    setChunksByFile({})
+    setChunksLoading(null)
+  }, [workspaceKey])
+
+  const toggleIndexedChunks = async (filePath: string) => {
+    if (expandedFile === filePath) {
+      setExpandedFile(null)
+      return
+    }
+    setExpandedFile(filePath)
+    setError(null)
+    if (chunksByFile[filePath]) return
+    setChunksLoading(filePath)
+    try {
+      const response = await apiFetch(`${API_BASE}/api/rag/index?file=${encodeURIComponent(filePath)}`)
+      if (!response.ok) throw new Error('Could not load indexed chunks for this file.')
+      const body = await response.json() as { chunks?: RagChunk[] }
+      if ((useSettingsStore.getState().selectedWorkspaceDir() ?? 'sample') !== workspaceKey) return
+      setChunksByFile(prev => ({
+        ...prev,
+        [filePath]: Array.isArray(body.chunks) ? body.chunks : [],
+      }))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load indexed chunks for this file.')
+    } finally {
+      setChunksLoading(current => current === filePath ? null : current)
+    }
+  }
+
+  const deleteIndexedFile = async (doc: RagDocument) => {
+    const filePath = doc.filePath
+    const confirmed = await confirmDialog({
+      title: `Delete index for "${filePath}"?`,
+      description: 'The source file stays in your workspace. Its indexed content is removed until the file is synced again.',
+      confirmLabel: 'Delete index',
+      destructive: true,
+    })
+    if (!confirmed) return
+    setDeletingFile(filePath)
+    setError(null)
+    try {
+      const response = await apiFetch(`${API_BASE}/api/rag/index?file=${encodeURIComponent(filePath)}`, { method: 'DELETE' })
+      const body = await response.json().catch(() => null) as { detail?: string } | null
+      if (!response.ok) throw new Error(body?.detail || 'Could not delete the file index.')
+      if ((useSettingsStore.getState().selectedWorkspaceDir() ?? 'sample') !== workspaceKey) return
+      setDocuments(prev => prev.filter(item => item.filePath !== filePath))
+      setStatus(prev => ({
+        ...prev,
+        documentCount: Math.max(0, prev.documentCount - 1),
+        chunkCount: Math.max(0, prev.chunkCount - doc.chunkCount),
+      }))
+      setChunksByFile(prev => {
+        const next = { ...prev }
+        delete next[filePath]
+        return next
+      })
+      setExpandedFile(prev => prev === filePath ? null : prev)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete the file index.')
+    } finally {
+      setDeletingFile(current => current === filePath ? null : current)
+    }
+  }
 
   const sync = async () => {
     setSyncing(true)
@@ -120,7 +201,7 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
 
   const sections: Array<{ id: SectionId; label: string; detail: string }> = [
     { id: 'memories', label: 'Memories', detail: 'Search retrieved workspace knowledge.' },
-    { id: 'index', label: 'Index', detail: 'Inspect indexed documents and their types.' },
+    { id: 'index', label: 'Index', detail: 'Inspect what was indexed for each file and delete file indexes.' },
     { id: 'sync', label: 'Sync', detail: 'Incrementally sync workspace files.' },
   ]
 
@@ -164,10 +245,58 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
                       <option value="all">All types</option><option value="chapter">Chapter</option><option value="character">Character</option><option value="world">World</option><option value="document">Document</option>
                     </select>
                   </div>
-                  {loading ? <p role="status" className="text-[12px]">Loading index…</p> : visible.map(doc => <article key={doc.filePath} className="flex items-start justify-between gap-3 rounded-lg border border-[var(--border-subtle)] p-3">
-                    <div><p className="text-[12px] font-medium">{doc.filePath}</p><p className="mt-1 text-[11px] text-[var(--text-muted)]">{doc.docType} · {doc.entityName}{doc.chapterNum ? ` · Chapter ${doc.chapterNum}` : ''}{doc.povCharacter ? ` · POV ${doc.povCharacter}` : ''}</p></div>
-                    <span className="shrink-0 text-[11px] text-[var(--text-muted)]">{doc.chunkCount} chunks</span>
-                  </article>)}
+                  {loading ? <p role="status" className="text-[12px]">Loading index…</p> : visible.map(doc => {
+                    const isExpanded = expandedFile === doc.filePath
+                    const chunks = chunksByFile[doc.filePath]
+                    const isLoadingChunks = chunksLoading === doc.filePath
+                    const isDeleting = deletingFile === doc.filePath
+                    return (
+                      <article key={doc.filePath} className="rounded-lg border border-[var(--border-subtle)]">
+                        <div className="flex items-start justify-between gap-3 p-3">
+                          <button
+                            type="button"
+                            onClick={() => void toggleIndexedChunks(doc.filePath)}
+                            aria-expanded={isExpanded}
+                            title={isExpanded ? 'Hide indexed content' : 'Show indexed content'}
+                            className="flex-1 min-w-0 text-left"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              {isExpanded ? <ChevronDown size={14} className="shrink-0 text-[var(--text-muted)]" /> : <ChevronRight size={14} className="shrink-0 text-[var(--text-muted)]" />}
+                              <span className="text-[12px] font-medium break-all">{doc.filePath}</span>
+                            </div>
+                            <p className="mt-1 pl-[20px] text-[11px] text-[var(--text-muted)]">{doc.docType} · {doc.entityName}{doc.chapterNum ? ` · Chapter ${doc.chapterNum}` : ''}{doc.povCharacter ? ` · POV ${doc.povCharacter}` : ''}</p>
+                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-[11px] text-[var(--text-muted)]">{doc.chunkCount} chunks</span>
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              onClick={() => void deleteIndexedFile(doc)}
+                              disabled={isDeleting}
+                              title={`Delete index for ${doc.filePath}`}
+                              aria-label={`Delete index for ${doc.filePath}`}
+                            >
+                              {isDeleting ? <RefreshCw size={13} className="animate-spin" /> : <Trash2 size={13} />}
+                            </Button>
+                          </div>
+                        </div>
+                        {isExpanded && (
+                          <div className="border-t border-[var(--border-subtle)] p-3 flex flex-col gap-3">
+                            {isLoadingChunks ? (
+                              <p role="status" className="text-[12px] text-[var(--text-muted)]">Loading indexed content…</p>
+                            ) : chunks && chunks.length > 0 ? chunks.map(chunk => (
+                              <div key={chunk.chunkId} className="rounded-md bg-[var(--bg-hover)]/60 p-2.5">
+                                <p className="text-[11px] text-[var(--text-muted)]">{chunk.chunkId} · {chunk.docType} · {chunk.entityName}{chunk.chapterNum ? ` · Chapter ${chunk.chapterNum}` : ''}{chunk.povCharacter ? ` · POV ${chunk.povCharacter}` : ''}{chunk.sectionHeader ? ` · ${chunk.sectionHeader}` : ''}</p>
+                                <p className="mt-1.5 text-[12px] whitespace-pre-wrap break-words">{chunk.text}</p>
+                              </div>
+                            )) : (
+                              <p className="text-[12px] text-[var(--text-muted)]">No indexed content was found for this file.</p>
+                            )}
+                          </div>
+                        )}
+                      </article>
+                    )
+                  })}
                   {!loading && !visible.length && <p role="status" className="text-[12px] text-[var(--text-muted)]">No documents match this filter.</p>}
                 </section>}
                 {activeSection === 'sync' && <section className="flex flex-col gap-4">
