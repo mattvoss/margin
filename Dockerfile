@@ -7,9 +7,7 @@ WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . ./
-# Regenerate the file-based route tree before compiling. The plugin's help
-# command does not execute generation; the TanStack Router CLI does.
-RUN npx tsr generate
+# The TanStack Start Vite plugin regenerates src/routeTree.gen.ts during build.
 RUN npm run build
 
 FROM node:26-bookworm-slim AS run
