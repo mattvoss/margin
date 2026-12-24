@@ -1,6 +1,5 @@
 import { z } from 'zod'
 
-export const MAX_CLARIFICATION_QUESTIONS = 12
 export const MAX_CLARIFICATION_OPTIONS = 4
 export const MAX_CLARIFICATION_QUESTION_LENGTH = 400
 export const MAX_CLARIFICATION_OPTION_LENGTH = 200
@@ -14,7 +13,7 @@ export const clarificationQuestionSchema = z.object({
 })
 
 export const clarificationQuestionsSchema = z.object({
-  questions: z.array(clarificationQuestionSchema).min(1).max(MAX_CLARIFICATION_QUESTIONS),
+  questions: z.array(clarificationQuestionSchema).min(1),
 })
 
 export type ClarificationQuestion = z.infer<typeof clarificationQuestionSchema>

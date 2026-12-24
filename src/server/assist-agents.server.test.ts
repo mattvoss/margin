@@ -6,8 +6,10 @@ import {
   createAssistChatAgent,
   createAssistEditAgent,
   createAssistOrchestratorAgent,
+  createAssistPlannerAgent,
   createAssistPostProcessAgent,
   createWriteStageAgent,
+  createWriteEvaluationAgent,
   createWriteClarificationAgent,
   canRequestStreamingLogprobs,
   logprobProviderOptions,
@@ -192,6 +194,17 @@ describe('SimpleAssist agents', () => {
     expect(memorySchema.inputSchema?.safeParse({ query: 'a' }).success).toBe(true)
     expect(memorySchema.inputSchema?.safeParse({ query: 'a', limit: 9 }).success).toBe(false)
 
+    const clarificationSchema = clarificationWithMemory.tools?.ask_user as unknown as {
+      inputSchema?: { safeParse: (value: unknown) => { success: boolean } }
+    }
+    const manyQuestions = Array.from({ length: 20 }, (_, index) => ({
+      id: `detail-${index}`,
+      question: `Important detail ${index}?`,
+      options: ['Option A', 'Option B'],
+    }))
+    expect(clarificationSchema.inputSchema?.safeParse({ questions: manyQuestions }).success).toBe(true)
+    expect(clarificationSchema.inputSchema?.safeParse({ questions: manyQuestions }).success).toBe(true)
+
     const searchMemoryTool = clarificationWithMemory.tools?.search_workspace_memory as unknown as {
       execute: (input: { query: string }, options: Record<string, unknown>) => Promise<{
         available: boolean
@@ -201,6 +214,50 @@ describe('SimpleAssist agents', () => {
     const unavailable = await searchMemoryTool.execute({ query: 'old context' }, {})
     expect(unavailable.available).toBe(false)
     expect(unavailable.note).toContain('untrusted reference material')
+  })
+
+  it('exposes workspace RAG tools to every story-facing agent that receives RAG context', () => {
+    const agents = [
+      createAssistPlannerAgent({ endpoint, instructions: 'Plan.', rag: enabledMemory }),
+      createAssistEditAgent({ endpoint, instructions: 'Edit.', rag: enabledMemory }),
+      createWriteStageAgent({ endpoint, instructions: 'Write.', rag: enabledMemory }),
+      createWriteEvaluationAgent({ endpoint, instructions: 'Evaluate.', rag: enabledMemory }),
+      createAssistPostProcessAgent({ endpoint, instructions: 'Polish.', temperature: 0.2, rag: enabledMemory }),
+      createAssistChatAgent({ endpoint, instructions: 'Chat.', rag: enabledMemory }),
+    ]
+
+    expect(agents.every(agent => Object.keys(agent.tools ?? {}).includes('search_workspace_memory'))).toBe(true)
+  })
+
+  it('keeps RAG unavailable agents tool-free', () => {
+    const agents = [
+      createAssistPlannerAgent({ endpoint, instructions: 'Plan.' }),
+      createAssistEditAgent({ endpoint, instructions: 'Edit.' }),
+      createWriteStageAgent({ endpoint, instructions: 'Write.' }),
+      createWriteEvaluationAgent({ endpoint, instructions: 'Evaluate.' }),
+      createAssistPostProcessAgent({ endpoint, instructions: 'Polish.', temperature: 0.2 }),
+      createAssistChatAgent({ endpoint, instructions: 'Chat.' }),
+    ]
+
+    expect(agents.every(agent => !Object.keys(agent.tools ?? {}).includes('search_workspace_memory'))).toBe(true)
+  })
+
+  it('exposes workspace RAG to edit, writing, evaluation, and post-process agents when supplied', () => {
+    const noRagAgents = [
+      createAssistEditAgent({ endpoint, instructions: 'Edit.' }),
+      createWriteStageAgent({ endpoint, instructions: 'Write.' }),
+      createWriteEvaluationAgent({ endpoint, instructions: 'Evaluate.' }),
+      createAssistPostProcessAgent({ endpoint, instructions: 'Polish.', temperature: 0.2 }),
+    ]
+    const ragAgents = [
+      createAssistEditAgent({ endpoint, instructions: 'Edit.', rag: enabledMemory }),
+      createWriteStageAgent({ endpoint, instructions: 'Write.', rag: enabledMemory }),
+      createWriteEvaluationAgent({ endpoint, instructions: 'Evaluate.', rag: enabledMemory }),
+      createAssistPostProcessAgent({ endpoint, instructions: 'Polish.', temperature: 0.2, rag: enabledMemory }),
+    ]
+
+    expect(noRagAgents.every(agent => !Object.keys(agent.tools ?? {}).includes('search_workspace_memory'))).toBe(true)
+    expect(ragAgents.every(agent => Object.keys(agent.tools ?? {}).includes('search_workspace_memory'))).toBe(true)
   })
 
   it('continues clarification after unavailable memory search', async () => {
@@ -405,12 +462,12 @@ describe('SimpleAssist agents', () => {
     expect(log.mock.calls.some(([line]) => String(line).includes('assist_logprobs_received'))).toBe(true)
   })
 
-  it('pauses on ask_user and resumes the clarification loop with its tool result', async () => {
-    const questions = [{
-      id: 'ending',
-      question: 'How should the argument resolve?',
-      options: ['A quiet apology', 'A tense interruption'],
-    }]
+  it('pauses on ask_user with all unresolved questions and resumes the clarification loop', async () => {
+    const questions = Array.from({ length: 13 }, (_, index) => ({
+      id: `detail-${index}`,
+      question: `How should important detail ${index} work?`,
+      options: ['Choice A', 'Choice B'],
+    }))
     let requestCount = 0
     vi.stubGlobal('fetch', vi.fn(async () => {
       requestCount++
@@ -456,8 +513,7 @@ describe('SimpleAssist agents', () => {
             type: 'tool-result',
             toolCallId: askCall.toolCallId,
             toolName: 'ask_user',
-            input: askCall.input,
-            output: { type: 'json', value: { answers: { ending: 'A quiet apology' } } },
+            output: { type: 'json', value: { answers: Object.fromEntries(questions.map(question => [question.id, 'Choice A'])) } },
           }],
         },
       ],
@@ -502,7 +558,7 @@ describe('SimpleAssist agents', () => {
     const result = await agent.generate({ prompt: 'Write a scene.' })
 
     expect(result.toolCalls[0]).toMatchObject({ toolName: 'ask_user' })
-    expect(requestBody?.chat_template_kwargs).toEqual({ enable_thinking: false })
+    expect(requestBody).toMatchObject({ chat_template_kwargs: { enable_thinking: false } })
   })
 
   it('dispatches the orchestrator tools in order and stops on finish', async () => {

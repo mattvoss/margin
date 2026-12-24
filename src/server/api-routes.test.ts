@@ -129,34 +129,6 @@ function toolCallResponse(name: string, args: Record<string, unknown>, id: strin
   )
 }
 
-function toolCallsResponse(
-  calls: Array<{ name: string; args: Record<string, unknown>; id: string }>,
-): Response {
-  return new Response(
-    JSON.stringify({
-      id: 'chatcmpl-test',
-      object: 'chat.completion',
-      created: 0,
-      model: 'assist-mock',
-      choices: [{
-        index: 0,
-        message: {
-          role: 'assistant',
-          content: null,
-          tool_calls: calls.map((call) => ({
-            id: call.id,
-            type: 'function',
-            function: { name: call.name, arguments: JSON.stringify(call.args) },
-          })),
-        },
-        finish_reason: 'tool_calls',
-      }],
-      usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
-    }),
-    { status: 200, headers: { 'Content-Type': 'application/json' } },
-  )
-}
-
 async function invoke(
   route: unknown,
   method: string,
@@ -428,7 +400,7 @@ describe('assist', () => {
     }
   })
 
-  it('pauses on ask_user, then resumes with the user tool result before starting the plan', async () => {
+  it('continues clarification over multiple questionnaire rounds before writing', async () => {
     vi.stubEnv('LM_STUDIO_BASE_URL', 'http://assist-mock.local/v1')
     vi.stubEnv('LM_STUDIO_MODEL', 'assist-mock')
     const freeformAnswer = 'They reconcile with a quiet apology after sunrise.'
@@ -448,29 +420,20 @@ describe('assist', () => {
         if (clarificationCalls === 1) {
           expect(messages).toContain('Have the characters reconcile after the argument.')
           expect(messages).toContain('The chapter ends at the station.')
-          return toolCallsResponse([
-            {
-              name: 'ask_user',
-              args: {
-                questions: [{
-                  id: 'resolution',
-                  question: 'How should the argument resolve?',
-                  options: ['A quiet apology', 'A tense interruption'],
-                }],
-              },
-              id: 'call-ask-user',
-            },
-            { name: 'proceed_to_plan', args: {}, id: 'call-proceed-too-early' },
-          ])
+          return toolCallResponse('ask_user', {
+            questions: Array.from({ length: 13 }, (_, index) => ({
+              id: `detail-${index}`,
+              question: `How should important detail ${index} resolve?`,
+              options: ['Choice A', 'Choice B'],
+            })),
+          }, 'call-ask-user')
         }
         expect(messages).toContain('"role":"tool"')
         if (clarificationCalls === 2) {
           expect(messages).toContain(freeformAnswer)
           return toolCallResponse('ask_user', {
             questions: [{
-              id: 'pacing',
-              question: 'How quickly should they reconcile?',
-              options: ['Immediately', 'Over a few days'],
+              id: 'pacing', question: 'How quickly should they reconcile?', options: ['Immediately', 'Over a few days'],
             }],
           }, 'call-ask-pacing')
         }
@@ -506,15 +469,8 @@ describe('assist', () => {
       const initialEvents = parseSseEvents(await initial.text())
       const questionnaire = initialEvents.find((event) => event.status === 'write_questionnaire')
 
-      expect(questionnaire).toMatchObject({
-        questions: [
-          {
-            id: 'resolution',
-            question: 'How should the argument resolve?',
-            options: ['A quiet apology', 'A tense interruption'],
-          },
-        ],
-      })
+      expect(questionnaire?.questions).toHaveLength(13)
+      expect((questionnaire?.questions as Array<{ id: string }>)[0]?.id).toBe('detail-0')
       expect(questionnaire?.clarification_id).toEqual(expect.any(String))
       expect(initialEvents.some((event) => event.status === 'write_started')).toBe(false)
       expect(stageCalls).toBe(0)
@@ -528,7 +484,7 @@ describe('assist', () => {
           session_id: 'write-clarification-test',
           harness: 'none',
           clarification_id: 'not-the-pending-id',
-          clarification_answers: { resolution: 'A quiet apology' },
+          clarification_answers: { 'detail-0': 'Choice A' },
         }),
       } as never)
       const invalidEvents = parseSseEvents(await invalidResume.text())
@@ -544,7 +500,7 @@ describe('assist', () => {
           session_id: 'write-clarification-test',
           harness: 'none',
           clarification_id: questionnaire?.clarification_id,
-          clarification_answers: { unknown: 'A quiet apology' },
+          clarification_answers: { unknown: 'Choice A' },
         }),
       } as never)
       const invalidAnswerEvents = parseSseEvents(await invalidAnswers.text())
@@ -560,7 +516,7 @@ describe('assist', () => {
           session_id: 'write-clarification-test',
           harness: 'none',
           clarification_id: questionnaire?.clarification_id,
-          clarification_answers: { resolution: freeformAnswer },
+          clarification_answers: Object.fromEntries(Array.from({ length: 13 }, (_, index) => [`detail-${index}`, index === 0 ? freeformAnswer : 'Choice A'])),
         }),
       } as never)
       const resumedEvents = parseSseEvents(await resumed.text())

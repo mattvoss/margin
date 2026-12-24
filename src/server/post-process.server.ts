@@ -97,6 +97,12 @@ export interface PostProcessGenerationRequest {
   temperature: number
   maxTokens: number | null
   disableThinking: boolean
+  askClarification?: (input: {
+    messages: ChatMessage[]
+    responseMessages: unknown[]
+    toolCall: { toolCallId: string; input: unknown }
+    context: string
+  }) => Promise<never>
 }
 
 export interface PostProcessGeneration {
@@ -128,6 +134,7 @@ export interface PostProcessContext {
   anchor?: AnchorContext | null
   /** Pre-fetched session logs; loaded on demand when omitted. */
   logs?: AiLogEntry[] | null
+  askClarification?: PostProcessGenerationRequest['askClarification']
   /** Writer max tokens used when a pass does not override it. */
   defaultMaxTokens?: number | null
   /** Wall-clock limit for one pass call; defaults to 60 seconds. */
@@ -453,7 +460,7 @@ export async function runPostProcessPipeline(
       let completionTokens: number
       let passThinking: string | null
       if (input.generatePass) {
-        const generated = await input.generatePass({
+          const generated = await input.generatePass({
           pass,
           client,
           system: built.system,
@@ -462,8 +469,10 @@ export async function runPostProcessPipeline(
           temperature: pass.temperature,
           maxTokens: pass.max_tokens ?? input.defaultMaxTokens ?? null,
           disableThinking: pass.disable_thinking === true,
-        })
-        raw = generated.text
+          askClarification: passContext.askClarification,
+          })
+          if (passContext.signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+          raw = generated.text
         passModel = generated.model
         passFinishReason = generated.finishReason
         promptTokens = generated.promptTokens

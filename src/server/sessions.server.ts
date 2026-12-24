@@ -159,6 +159,7 @@ export function savePendingWriteClarification(
   pending: Omit<PendingWriteClarification, 'id' | 'expiresAt'>,
 ): PendingWriteClarification {
   prunePendingWriteClarifications()
+
   while (pendingWriteClarifications.size >= MAX_PENDING_CLARIFICATIONS) {
     const oldest = [...pendingWriteClarifications.values()].sort(
       (a, b) => a.expiresAt - b.expiresAt,

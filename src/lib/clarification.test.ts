@@ -22,6 +22,16 @@ describe('clarification contract', () => {
     expect(normalizeClarificationQuestions({ questions: [{ ...question, options: ['Other', 'Other'] }] })).toEqual([])
   })
 
+  it('accepts a large questionnaire instead of imposing a fixed question-count cap', () => {
+    const questions = Array.from({ length: 150 }, (_, index) => ({
+      ...question,
+      id: `detail-${index}`,
+      question: `What should detail ${index} be?`,
+    }))
+
+    expect(normalizeClarificationQuestions({ questions })).toHaveLength(150)
+  })
+
   it('validates an answer set against the pending question IDs', () => {
     expect(validateClarificationAnswers([question], { tone: 'Tense' })).toEqual({ tone: 'Tense' })
     expect(() => validateClarificationAnswers([question], { wrong: 'Tense' })).toThrow(/do not match/)
