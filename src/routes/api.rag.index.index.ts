@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { err, errMsg, json, readJson } from '../server/http.server'
-import { createMemoryEmbedder, memoryConfig } from '../server/memory.server'
+import { createRagEmbedder, ragConfig } from '../server/rag-config.server'
 import { listIndexableTextFiles, readRagExclusions, requestSettings, requestWorkspaceDir, setRagExclusion } from '../server/storage.server'
 import { deleteRagDocument, getRagStatus, listRagChunks, listRagDocuments, ragDatabasePath, syncWorkspaceIndex, withRagStore } from '../server/rag-index.server'
 
@@ -9,7 +9,7 @@ export const Route = createFileRoute('/api/rag/index/')({
     GET: async ({ request }) => {
       const workspace = await requestWorkspaceDir(request)
       const settings = await requestSettings(request)
-      const config = memoryConfig(process.env, settings)
+      const config = ragConfig(process.env, settings)
       const requestedFile = new URL(request.url).searchParams.get('file')?.trim() ?? ''
       if (requestedFile) {
         try {
@@ -39,7 +39,7 @@ export const Route = createFileRoute('/api/rag/index/')({
       }
       if (!requestedFile) return err(400, 'Provide a workspace file path to delete from the index.')
       const settings = await requestSettings(request)
-      const config = memoryConfig(process.env, settings)
+      const config = ragConfig(process.env, settings)
       try {
         const deleted = await withRagStore(ragDatabasePath(config, workspace), store => deleteRagDocument(store, requestedFile))
         return json({ success: true, deleted, filePath: requestedFile })
@@ -68,14 +68,14 @@ export const Route = createFileRoute('/api/rag/index/')({
     POST: async ({ request }) => {
       const workspace = await requestWorkspaceDir(request)
       const settings = await requestSettings(request)
-      const config = memoryConfig(process.env, settings)
+      const config = ragConfig(process.env, settings)
       if (!config.enabled || !config.embeddingUrl || !config.embeddingModel) return err(503, 'Configure an embedding model in Settings → Endpoints before indexing.')
       try {
         const result = await withRagStore(ragDatabasePath(config, workspace), store => syncWorkspaceIndex({
           workspaceDir: workspace,
           store,
           config,
-          embed: createMemoryEmbedder(config),
+          embed: createRagEmbedder(config),
         }))
         return json(result)
       } catch (error) {

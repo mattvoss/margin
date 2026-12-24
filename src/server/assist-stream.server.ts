@@ -65,6 +65,7 @@ import { enabledPostProcessPasses, normalizePostProcessing } from '../lib/postPr
 import { type BannedPhraseMatch } from '../lib/bannedPhrases'
 import { expandMentionedFiles } from './mentions.server'
 import { createSceneDraftingAgent, createScenePlannerAgent } from './scene-agents.server'
+import type { RagToolContext } from './rag-tool.server'
 import {
   createAssistChatAgent,
   createAssistEditAgent,
@@ -82,7 +83,7 @@ import { splitThinkingTags, ThinkingTagFilter } from './thinking-filter.server'
 import { tool, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { formatRagContext, formatRagScenes, currentChapterNumber, ragDatabasePath, searchAndHydrateRagScenes, searchRagIndex, withRagStore } from './rag-index.server'
-import { createMemoryEmbedder, memoryConfig } from './memory.server'
+import { createRagEmbedder, ragConfig } from './rag-config.server'
 import { scheduleCurrentStateReview } from './current-state-review.server'
 import { WRITING_PIPELINE_STAGES, runWritingPipeline } from './writing-pipeline.server'
 import { agentSettingsFor, resolveAgentModel, type AgentMode } from '../lib/agents'
@@ -215,6 +216,19 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
       try {
         const settings = await requestSettings(request)
         const ws = await requestWorkspaceDir(request)
+        const createRagToolContext = async (currentChapterPath: string | null): Promise<RagToolContext | undefined> => {
+          const config = ragConfig(process.env, settings)
+
+          if (!config.enabled || !config.embeddingUrl || !config.embeddingModel) return undefined
+
+          const content = currentChapterPath ? await readWorkspaceFile(currentChapterPath, ws).catch(() => null) : null
+
+          return {
+            workspaceDir: ws,
+            config,
+            currentChapter: currentChapterNumber(currentChapterPath, content),
+          }
+        }
         const characterState = await readCharacterState(ws).catch((error) => {
           console.warn(`Character context unavailable: ${errMsg(error)}`)
           return null
@@ -694,28 +708,28 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             let recalledMemory = ''
             const contextNotes: string[] = []
             if (isPlannerDraft) {
-              const ragConfig = memoryConfig(process.env, settings)
+              const ragConfigValue = ragConfig(process.env, settings)
               try {
                 const chapterPath = payload.active_file_path ?? null
                 const chapterContent = chapterPath ? await readWorkspaceFile(chapterPath, ws).catch(() => null) : null
-                const retrieval = ragConfig.enabled && ragConfig.embeddingModel
-                  ? await withRagStore(ragDatabasePath(ragConfig, ws), store => searchAndHydrateRagScenes({
+                const retrieval = ragConfigValue.enabled && ragConfigValue.embeddingModel
+                  ? await withRagStore(ragDatabasePath(ragConfigValue, ws), store => searchAndHydrateRagScenes({
                     store,
                   query: payload.message,
-                  embed: createMemoryEmbedder(ragConfig),
-                    model: ragConfig.embeddingModel!,
+                  embed: createRagEmbedder(ragConfigValue),
+                    model: ragConfigValue.embeddingModel!,
                     currentChapter: currentChapterNumber(chapterPath, chapterContent),
-                    maxPromptChars: ragConfig.maxPromptChars,
-                    minimumScore: ragConfig.minimumScore,
+                    maxPromptChars: ragConfigValue.maxPromptChars,
+                    minimumScore: ragConfigValue.minimumScore,
                   }))
                   : null
 
                 if (retrieval) {
                   const relevant = retrieval.results
-                  const canonicalContextChars = Math.floor(ragConfig.maxPromptChars / 2)
+                  const canonicalContextChars = Math.floor(ragConfigValue.maxPromptChars / 2)
                   recalledMemory = [
                     formatRagContext(relevant.filter(result => result.chunkType !== 'prose'), canonicalContextChars),
-                    formatRagScenes(retrieval.scenes, ragConfig.maxPromptChars - canonicalContextChars),
+                    formatRagScenes(retrieval.scenes, ragConfigValue.maxPromptChars - canonicalContextChars),
                   ].filter(Boolean).join('\n\n')
                 }
               } catch (error) {
@@ -791,16 +805,19 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           const logMode = isPlannerDraft ? 'planner_draft' : 'planner'
           console.log(formatCacheInfo(`scene_${logMode}`, systemPrompt, userPrompt, { slotId: plannerCache.slotId }))
           const availableForAgent = payload.available_files
+          const sceneRagContext = await createRagToolContext(payload.active_file_path ?? null)
            const agent = isPlannerDraft
-             ? createSceneDraftingAgent({
-                 endpoint: client,
-                 instructions: plannerInstructions,
-               })
+              ? createSceneDraftingAgent({
+                  endpoint: client,
+                  instructions: plannerInstructions,
+                  rag: sceneRagContext,
+                })
              : createScenePlannerAgent({
                  endpoint: client,
-                 instructions: plannerInstructions,
-                 availableFiles: availableForAgent,
-                readFile,
+                  instructions: plannerInstructions,
+                  availableFiles: availableForAgent,
+                  rag: sceneRagContext,
+                 readFile,
               })
           let fullPlanner = ''
           let fullThinking = ''
@@ -1027,8 +1044,8 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             if (!agentConfig('write', 'clarification').enabled) {
               throw new Error('The Clarification agent is disabled. Enable it in Settings → Agents → Write, or provide clarification answers and retry.')
             }
-            const clarificationMemoryConfig = memoryConfig(process.env, settings)
-          const clarificationAgent = createWriteClarificationAgent({
+            const clarificationRagContext = await createRagToolContext(payload.active_file_path ?? null)
+           const clarificationAgent = createWriteClarificationAgent({
               endpoint: {
                 model: client.model,
                 baseUrl: client.baseUrl,
@@ -1044,12 +1061,13 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               instructions: [
                 'You are the clarification gate before a multi-stage writing pipeline.',
                 'Assess the request using the full supplied scene, passage, and referenced-file context.',
-                'When workspace reference material is available, use it before asking the user about a material missing detail that may already be recorded.',
+                'When workspace RAG search is available, use it before asking about a material missing detail that may already be indexed.',
                 'If a missing decision would materially change the result, call ask_user with one questionnaire of up to four concise, specific questions. Supply two to four distinct radio options for each; the interface provides a freeform Other option.',
                 'Do not ask about details already stated, safely inferable, or answered by relevant memory. Do not ask merely to optimize minor preferences.',
                 'After answers resolve the important ambiguity, call proceed_to_plan. If the request is already actionable, call proceed_to_plan immediately.',
                 'Call exactly one tool per turn. Do not write the scene or start planning yourself.',
               ].join(' '),
+              rag: clarificationRagContext,
             })
             const clarification = await clarificationAgent.generate({
               messages: clarificationMessages,
@@ -1627,6 +1645,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               slotId: plannerCache.slotId,
             }),
           )
+          const plannerRagContext = await createRagToolContext(payload.active_file_path ?? null)
           const agent = createAssistPlannerAgent({
             endpoint: {
               ...agentEndpoint,
@@ -1637,6 +1656,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               },
             },
             instructions: planner.system,
+            rag: plannerRagContext,
             temperature: plannerConfig.temperature,
             maxOutputTokens: generationBudget(
               800,
@@ -1923,28 +1943,28 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
              expandedTagged: tagged,
            })
              let ragContext = ''
-             const chatMemoryConfig = memoryConfig(process.env, settings)
+              const chatRagConfig = ragConfig(process.env, settings)
               try {
                 const chapterPath = payload.active_file_path ?? payload.available_files.find(file => file.name === payload.active_filename)?.path ?? null
                 const chapterContent = chapterPath ? await readWorkspaceFile(chapterPath, ws).catch(() => null) : null
                 const chapter = currentChapterNumber(chapterPath, chapterContent)
-                const results = chatMemoryConfig.enabled && chatMemoryConfig.embeddingModel
-                  ? await withRagStore(ragDatabasePath(chatMemoryConfig, ws), store => searchRagIndex({
+                const results = chatRagConfig.enabled && chatRagConfig.embeddingModel
+                  ? await withRagStore(ragDatabasePath(chatRagConfig, ws), store => searchRagIndex({
                     store,
                     query: requestMessage,
-                    embed: createMemoryEmbedder(chatMemoryConfig),
-                    model: chatMemoryConfig.embeddingModel!,
+                    embed: createRagEmbedder(chatRagConfig),
+                    model: chatRagConfig.embeddingModel!,
                     currentChapter: chapter,
                     profile: 'continuity',
-                    minimumScore: chatMemoryConfig.minimumScore,
+                    minimumScore: chatRagConfig.minimumScore,
                   }))
                   : []
-                const relevant = results.filter(result => result.score >= chatMemoryConfig.minimumScore)
-                ragContext = formatRagContext(relevant, chatMemoryConfig.maxPromptChars)
-                send({ status: 'memory_recall', state: ragContext ? 'used' : 'none', count: relevant.length })
+                const relevant = results.filter(result => result.score >= chatRagConfig.minimumScore)
+                ragContext = formatRagContext(relevant, chatRagConfig.maxPromptChars)
+                send({ status: 'rag_recall', state: ragContext ? 'used' : 'none', count: relevant.length })
               } catch (error) {
-               console.warn(`Workspace index retrieval unavailable: ${errMsg(error)}`)
-               send({ status: 'memory_recall', state: 'unavailable' })
+                console.warn(`Workspace RAG retrieval unavailable: ${errMsg(error)}`)
+                send({ status: 'rag_recall', state: 'unavailable' })
             }
             const chatSystemPrompt = ragContext
               ? `${composed.system}\n\n${ragContext}`
@@ -1986,7 +2006,8 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               telemetry: chatTelemetry,
             },
              instructions: composed.system,
-              temperature: chatConfig.temperature,
+             rag: await createRagToolContext(payload.active_file_path ?? payload.available_files.find(file => file.name === payload.active_filename)?.path ?? null),
+               temperature: chatConfig.temperature,
            })
           let fullChat = ''
           let fullThinking = ''

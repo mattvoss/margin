@@ -10,13 +10,12 @@
 ## 2. Current state to account for
 
 - `src/components/FileSidebar.tsx` contains the workspace switcher and a “Manage workspaces” action.
-- `src/components/SettingsModal.tsx` owns the global settings tabs, including Memory.
-- `src/components/settings/MemoryTab.tsx` currently handles memory status, testing, Markdown indexing, listing, archiving, file mentions, and clearing memories; these behaviors need to be evaluated for replacement or removal.
-- Memory endpoints already exist under `src/routes/api.memory*`.
+- `src/components/SettingsModal.tsx` owns global settings; workspace RAG management is in Workspace Settings.
+- RAG endpoints live under `src/routes/api.rag.*`; extracted-memory endpoints and settings controls have been removed.
 - Workspace selection is client-owned in `src/stores/settingsStore.ts` and is sent with API requests through the workspace settings header.
-- `tasks/plan.md` documents the current memory observability and management goals; treat it as a reference for behavior to account for during removal, not as the new RAG specification.
+- The former extracted-memory implementation and its observability plan have been retired. This plan documents the active file-backed RAG path.
 
-Before implementation, inspect the memory routes, DuckDB schema/store, embedding and extraction code, and existing tests. The handoff’s schema is illustrative; the existing system may already have compatible pieces or important migration constraints.
+The RAG index is derived and rebuildable from workspace files. Existing extracted-memory database files remain untouched on disk, are no longer opened by the application, and are not automatically migrated.
 
 ## 3. Product and architecture decisions
 
@@ -31,7 +30,7 @@ Before implementation, inspect the memory routes, DuckDB schema/store, embedding
 
 - Workspace files remain the source of truth for file-derived knowledge.
 - DuckDB is a disposable, rebuildable index.
-- Replace the current memory system with the file-backed RAG index. Do not retain the old extracted/user-managed memory store or its separate archive semantics unless the repository audit finds data-preservation requirements that need an explicit migration.
+- Use the file-backed RAG index as the active workspace knowledge store. Extracted-memory code and routes are removed; old data files remain untouched and are not automatically migrated.
 - Treat indexed records as derived data: source files can recreate the index, and a sync can update or remove derived records when files change or disappear.
 
 ### 3.3 Workspace layout and document types
@@ -55,15 +54,15 @@ The attached handoff proposes `/chapters`, `/characters`, and `/world`, but inde
 ### Work
 
 1. Inspect:
-   - `src/routes/api.memory*` and `src/routes/api.memory.index*`.
-   - Memory storage, schema initialization, migrations, extraction, embedding, and retrieval modules.
+   - `src/routes/api.rag.*`.
+   - RAG storage, schema initialization, migrations, embedding, and retrieval modules.
    - Assist request/stream integration and existing chat failure handling.
    - Current memory tests and UI callers.
    - `src/lib/settingsScope.ts` and workspace request scoping.
 2. Map current semantics:
-   - Which memory types are user-managed, extracted, or file-derived, and what data-retention impact does removing the old system have?
-   - Which operations archive, clear, reindex, or replace records, and which become obsolete?
-   - When and how is the workspace directory derived on the server?
+   - Keep existing extracted-memory database files untouched, but never open or retrieve their contents.
+   - File-derived RAG indexes are the only active workspace retrieval source.
+    - When and how is the workspace directory derived on the server?
    - What retrieval behavior is currently injected into chat, and where must the new document index replace it?
 3. Compare existing indexing behavior against the handoff:
    - Hash-based incremental sync.
@@ -145,25 +144,25 @@ Adapt the handoff schema to the existing store rather than replacing it blindly.
 
 - **Documents**: normalized workspace-relative path, type, entity/title, optional chapter number and POV, raw-content hash, and sync timestamp.
 - **Chunks**: deterministic chunk ID, document reference, type/entity/chapter metadata, optional POV and section/scene metadata, prefixed text, embedding, and index-model metadata as required.
-- The new document/chunk index is the sole memory/retrieval store after migration. If existing user data must be retained, define an explicit export or migration path; do not silently carry forward the old extracted-memory behavior as a second retrieval system.
+- The file-derived document/chunk index is the sole active workspace retrieval store. Old extracted-memory database files remain on disk but are never opened or silently included; manual recovery is outside this plan.
 
 ### Migration and rebuild
 
 1. Make schema upgrades idempotent and safe on existing databases.
 2. Keep the workspace files as the recovery source; the RAG index must be rebuildable.
-3. Plan the transition from the old memory tables/routes:
+3. Keep the transition non-destructive:
    - Add the new index schema with a safe, repeatable migration.
-   - Determine whether existing records should be exported or discarded; do not silently present old extracted memories as part of the new index.
-   - Remove old storage/routes once callers are migrated and the transition is verified.
+   - Do not open, delete, or silently expose records from extracted-memory databases.
+   - Leave legacy files available for manual recovery; no import/conversion tool is provided.
 4. Provide a rebuild path for:
    - First-time indexing.
    - Embedding model/dimension changes.
    - Schema/index version changes.
-5. Make the legacy-memory removal/data-retention behavior explicit in release notes and UI where relevant.
+5. Document that old extracted-memory files are retained on disk but are no longer used.
 
 ### Checkpoint
 
-Migration tests cover a fresh workspace, an existing database, interrupted/repeated migration, and the agreed legacy-memory export/removal behavior.
+Tests cover a fresh workspace, RAG schema upgrades, interrupted/repeated sync, and preservation of unrelated tables/files.
 
 ## 8. Phase 4 — Parsers and chunkers
 
@@ -295,7 +294,7 @@ Update the memory/workspace documentation to explain:
 - Chunking and sync behavior.
 - What content is sent to embedding/model providers.
 - How to rebuild the disposable index.
-- That the former extracted/user-managed memory system has been removed according to the agreed transition behavior.
+- That extracted-memory code/routes are removed while legacy database files remain untouched and unused.
 - How sync, clear/rebuild, and index actions affect the derived workspace index.
 - Failure and privacy behavior.
 
@@ -311,20 +310,20 @@ Do not document unimplemented behavior as available.
 - Schema migration and rebuild repeatability.
 - Hybrid scoring, lane limits, and chapter filtering.
 - Prompt formatting, citations, and untrusted-data delimiting.
-- Status response redaction and workspace-scoped counts.
+- RAG route response redaction and workspace-scoped index counts.
 
 ### Route/integration tests
 
-- Workspace scope is derived server-side for list, status, test, sync, rebuild, and retrieval.
+- Workspace scope is derived server-side for list, sync, rebuild, and retrieval.
 - One workspace cannot read or modify another workspace’s index.
 - Indexing errors do not fail chat.
 - Partial file failures preserve previous indexed content.
-- The legacy memory system is removed according to the explicit transition decision; the new document index is the retrieval source.
+- The legacy extracted-memory implementation is gone; the workspace document index is the retrieval source.
 
 ### UI tests
 
 - Sidebar button opens the dedicated dialog.
-- Memory content is absent from global Settings.
+- Workspace index content is absent from global Settings.
 - Active workspace identity is displayed accurately.
 - Switching workspace clears old content and loads the new scope.
 - Loading, empty, unavailable, partial-failure, and success states render accessibly.
@@ -332,7 +331,7 @@ Do not document unimplemented behavior as available.
 
 ### Final checks
 
-- Run focused memory/UI tests.
+- Run focused RAG/UI tests.
 - Run the full test suite.
 - Run lint/type checking and production build.
 - Manually verify workspace switching, incremental sync after editing a file, deletion pruning, index rebuild behavior, retrieval with and without an active chapter file, and chat success during provider/index failure.
@@ -340,13 +339,13 @@ Do not document unimplemented behavior as available.
 ## 14. Delivery sequence
 
 1. Complete Phase 0 audit and resolve design checkpoints.
-2. Implement the workspace settings dialog shell and move the existing Memory UI.
+2. Implement the workspace settings dialog shell and move index management into it.
 3. Add/verify workspace switching isolation in the dialog.
 4. Implement schema changes and migration/rebuild behavior.
 5. Implement parsers and chunkers.
 6. Implement incremental sync and FTS maintenance.
 7. Implement hybrid retrieval and wire it into assist.
-8. Add status, activity, and dialog controls.
+8. Add index status, activity, and dialog controls.
 9. Update tests and documentation.
 10. Run final verification and review workspace isolation, legacy data transition, provider disclosure, and secret redaction.
 
@@ -354,7 +353,7 @@ Do not document unimplemented behavior as available.
 
 | Risk | Mitigation |
 |---|---|
-| Legacy memory removal loses user data unexpectedly | Decide and document export/migration/removal behavior before deleting storage or routes. |
+| Existing extracted-memory data is no longer visible in-app | Leave old database files untouched; state clearly that the application no longer opens or imports them. |
 | Workspace switch shows prior workspace data | Key/remount by active workspace, clear data immediately, guard late responses. |
 | Existing workspaces do not follow the proposed folder layout | Recursively scan eligible files and classify by document type rather than requiring canonical folders. |
 | Embedding model changes invalidate stored vectors | Persist/check model and dimension metadata; require safe rebuild. |
@@ -367,13 +366,13 @@ Do not document unimplemented behavior as available.
 
 Confirmed:
 
-1. The workspace settings dialog includes **Memories**, **Index**, and **Sync**.
+1. The workspace settings dialog includes **Memories** (search over the RAG index), **Index**, and **Sync**.
 2. Index all eligible Markdown/text files across the workspace, tagging each with a document type rather than restricting discovery to canonical folders.
-3. Replace/remove the current memory system; the new file-backed document/chunk index becomes the retrieval source.
+3. Remove the extracted-memory system without deleting its persisted files; the file-backed document/chunk index is the only application retrieval source.
 4. Chapter cutoff is derived from the individual Markdown chapter files and the active chapter context.
 
 Implementation details to settle during the repository audit:
 
 - Pick a fallback type for eligible files not classifiable as `chapter`, `character`, or `world` (suggested: `document`).
 - Define what happens when no active chapter file/context is available (suggested: no timeline cutoff).
-- Choose and document the legacy memory data-retention transition (export, one-time conversion where possible, or removal without migration).
+- Legacy extracted-memory files remain untouched on disk and are not imported or queried. A manual export/recovery tool is out of scope.

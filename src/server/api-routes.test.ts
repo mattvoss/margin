@@ -22,7 +22,6 @@ import { Route as CreateRoute } from '../routes/api.workspace.create'
 import { Route as MediaRoute } from '../routes/api.workspace.media'
 import { Route as MediaSplatRoute } from '../routes/api.workspace.media.$'
 import { Route as MediaFromUrlRoute } from '../routes/api.workspace.media.from-url'
-import { Route as MemoryIndexRoute } from '../routes/api.memory.index.index'
 import { Route as ImagesStylesRoute } from '../routes/api.images.styles'
 import { Route as ImagesLogsRoute } from '../routes/api.images.logs'
 import { Route as ImagesGenerateRoute } from '../routes/api.images.generate'
@@ -1127,13 +1126,6 @@ describe('per-client settings (localStorage keys on the request)', () => {
     expect(data.stats.markdown_files).toBe(1)
   })
 
-  it('rejects workspace memory indexing when embeddings are not configured', async () => {
-    const response = await handlersOf(MemoryIndexRoute).POST({
-      request: new Request('http://localhost/api/memory/index', { method: 'POST' }),
-    } as never)
-    expect(response.status).toBe(503)
-    await expect(response.text()).resolves.toContain('Memory embeddings are not configured')
-  })
 })
 
 beforeAll(() => undefined)

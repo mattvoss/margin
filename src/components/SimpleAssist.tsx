@@ -1075,14 +1075,9 @@ export function SimpleAssist() {
           } else if (status === 'generating') {
             setIsPlanning(false)
             setIsGenerating(true)
-          } else if (status === 'memory_recall') {
+          } else if (status === 'rag_recall') {
             const state = String(data.state || '')
             setNoticeText(state === 'used' ? 'Workspace index recalled relevant context.' : state === 'none' ? 'Workspace index checked: no relevant documents.' : 'Workspace index unavailable for this chat.')
-          } else if (status === 'memory_saved') {
-            const count = Number(data.count) || 0
-            if (count > 0) setNoticeText(`Indexed ${count} workspace document${count === 1 ? '' : 's'}.`)
-          } else if (status === 'memory_status' && data.state === 'unavailable') {
-            setNoticeText('Workspace index unavailable; chat continued without indexed context.')
           } else if (status === 'thinking_chunk') {
             if (typeof data.stage !== 'string' || harness !== 'none') {
               setStreamingThinkingText(prev => prev + (data.chunk as string))

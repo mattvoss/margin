@@ -47,13 +47,13 @@ describe('SimpleAssist AI activity elements', () => {
         model="example/model"
         task="Choose the next scene beats."
         thinking="The scene should preserve the character's unresolved goal."
-        steps={[{ name: 'search_memory', detail: 'Found the active character motivation.' }]}
+        steps={[{ name: 'search_workspace_memory', detail: 'Found the active character motivation.' }]}
         result={'{"beats":["Mara reaches the station"]}'}
       />,
     )
     expect(markup).toContain('Ran Planner subagent')
     expect(markup).toContain('example/model')
-    expect(markup).toContain('search_memory')
+    expect(markup).toContain('search_workspace_memory')
     expect(markup).toContain('Thinking')
     expect(markup).toContain('The scene should preserve')
     expect(markup).toContain('Found the active character motivation.')

@@ -206,12 +206,12 @@ When prose evaluation is enabled, consume supported findings from the evaluator 
 - [x] Add pipeline cancellation coverage; evaluation cancellation uses the request signal and aborted runs are not saved as completed.
 - [x] Cover evaluator failure and confirm prose still completes and remains reviewable.
 - [x] Cover predictable-pattern diagnostics, perplexity calculation from supplied log-probabilities, and the three-iteration rewrite bound.
-- [ ] Run the existing edit/chat/planner/drafter/post-process regression suite (blocked by the existing `src/server/api-routes.test.ts` import of missing `../routes/api.memory.index`; repository contains `api.memory.index.index.ts`).
+- [ ] Run the existing edit/chat/planner/drafter/post-process regression suite.
 - [x] Add deterministic evaluation fixtures in unit tests; do not assert subjective scores as objective quality.
 - [x] Omit a live evaluation command from the first implementation; normal CI remains offline.
 - [x] Update `docs/ai-assist.md` and `docs/writing-guide.md` with agent responsibilities, criteria, limitations, settings, and failure behavior.
 - [x] Run focused Vitest tests (18/18) and `npm run build` successfully.
-- [ ] Run full `npm test` (blocked by the existing `api.memory.index` test import mismatch) and repository-wide `npm run lint` (blocked by 41 unrelated baseline errors; targeted changed-file lint passes).
+- [ ] Run full `npm test` and repository-wide `npm run lint` (the type/lint gates may still report unrelated existing diagnostics; targeted changed-file lint passes).
 - [x] Bound prompts, stage artifacts, schema output, and evaluator report; keep reasoning out of evaluation logs.
 
 **Checkpoint:** Existing features remain intact, documentation matches behavior, and all automated verification passes.

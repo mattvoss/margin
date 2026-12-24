@@ -59,7 +59,7 @@ describe('reduceAssistStream', () => {
     state = reduceAssistStream(state, {
       type: 'tool',
       stage: 'planner',
-      name: 'search_memory',
+      name: 'search_workspace_memory',
       detail: 'character motivation',
     })
     state = reduceAssistStream(state, {
@@ -79,7 +79,7 @@ describe('reduceAssistStream', () => {
       model: 'example/model',
       reasoning: 'Keep the goal unresolved.',
       output: 'Three scene beats.',
-      tools: [{ name: 'search_memory', detail: 'character motivation' }],
+      tools: [{ name: 'search_workspace_memory', detail: 'character motivation' }],
     })
 
     state = reduceAssistStream(state, {

@@ -22,11 +22,22 @@ const endpoint = {
 }
 
 const memory = {
-  workspaceKey: 'workspace-a',
+  workspaceDir: 'workspace-a',
+  currentChapter: null,
   config: {
     enabled: false, extractionEnabled: false, databasePath: undefined,
     embeddingUrl: undefined, embeddingApiKey: undefined, embeddingModel: undefined,
     topK: 5, minimumScore: 0.45, maxPromptChars: 6000,
+  },
+}
+
+const enabledMemory = {
+  ...memory,
+  config: {
+    ...memory.config,
+    enabled: true,
+    embeddingUrl: 'http://embedding.test/v1',
+    embeddingModel: 'test-embedding',
   },
 }
 
@@ -150,9 +161,9 @@ describe('SimpleAssist agents', () => {
     vi.stubGlobal('fetch', vi.fn(async () => completion({ content: 'Planner reply.' })))
     const withoutMemory = createAssistChatAgent({ endpoint, instructions: 'Chat.' })
     expect(Object.keys(withoutMemory.tools ?? {})).toEqual(['ask_user'])
-    const withMemory = createAssistChatAgent({ endpoint, instructions: 'Chat.', memory })
-    expect(Object.keys(withMemory.tools ?? {}).sort()).toEqual(['ask_user', 'search_memory'])
-    const schema = withMemory.tools?.search_memory as unknown as { inputSchema?: { safeParse: (value: unknown) => { success: boolean } } }
+    const withMemory = createAssistChatAgent({ endpoint, instructions: 'Chat.', rag: enabledMemory })
+    expect(Object.keys(withMemory.tools ?? {}).sort()).toEqual(['ask_user', 'search_workspace_memory'])
+    const schema = withMemory.tools?.search_workspace_memory as unknown as { inputSchema?: { safeParse: (value: unknown) => { success: boolean } } }
     expect(schema.inputSchema?.safeParse({ query: '' }).success).toBe(false)
     expect(schema.inputSchema?.safeParse({ query: 'x'.repeat(1001) }).success).toBe(false)
 
@@ -168,21 +179,20 @@ describe('SimpleAssist agents', () => {
     const clarificationWithMemory = createWriteClarificationAgent({
       endpoint,
       instructions: 'Clarify only when needed.',
-      memory,
+      rag: enabledMemory,
     })
     expect(Object.keys(clarificationWithMemory.tools ?? {}).sort()).toEqual([
       'ask_user',
       'proceed_to_plan',
-      'search_memory',
+      'search_workspace_memory',
     ])
-    const memorySchema = clarificationWithMemory.tools?.search_memory as unknown as {
+    const memorySchema = clarificationWithMemory.tools?.search_workspace_memory as unknown as {
       inputSchema?: { safeParse: (value: unknown) => { success: boolean } }
     }
-    expect(memorySchema.inputSchema?.safeParse({ query: 'a', kinds: ['fact', 'style', 'skill', 'location', 'chapter'] }).success)
-      .toBe(false)
+    expect(memorySchema.inputSchema?.safeParse({ query: 'a' }).success).toBe(true)
     expect(memorySchema.inputSchema?.safeParse({ query: 'a', limit: 9 }).success).toBe(false)
 
-    const searchMemoryTool = clarificationWithMemory.tools?.search_memory as unknown as {
+    const searchMemoryTool = clarificationWithMemory.tools?.search_workspace_memory as unknown as {
       execute: (input: { query: string }, options: Record<string, unknown>) => Promise<{
         available: boolean
         note: string
@@ -190,13 +200,27 @@ describe('SimpleAssist agents', () => {
     }
     const unavailable = await searchMemoryTool.execute({ query: 'old context' }, {})
     expect(unavailable.available).toBe(false)
-    expect(unavailable.note).toContain('untrusted workspace context')
+    expect(unavailable.note).toContain('untrusted reference material')
   })
 
   it('continues clarification after unavailable memory search', async () => {
     let requestCount = 0
-    vi.stubGlobal('fetch', vi.fn(async () => {
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       requestCount += 1
+      const postedBody = JSON.parse(String(init?.body ?? '{}')) as { messages?: Array<{ role?: string; tool_call_id?: string }> }
+      const receivedSearchResult = postedBody.messages?.some(message => message.role === 'tool')
+
+      if (receivedSearchResult) {
+        return completion({
+          content: null,
+          tool_calls: [{
+            id: 'call-proceed',
+            type: 'function',
+            function: { name: 'proceed_to_plan', arguments: '{}' },
+          }],
+        }, 'tool_calls')
+      }
+
       if (requestCount === 1) {
         return completion({
           content: null,
@@ -204,30 +228,23 @@ describe('SimpleAssist agents', () => {
             id: 'call-search-memory',
             type: 'function',
             function: {
-              name: 'search_memory',
+              name: 'search_workspace_memory',
               arguments: JSON.stringify({ query: 'the protagonist’s relationship to the station' }),
             },
           }],
         }, 'tool_calls')
       }
-      return completion({
-        content: null,
-        tool_calls: [{
-          id: 'call-proceed',
-          type: 'function',
-          function: { name: 'proceed_to_plan', arguments: '{}' },
-        }],
-      }, 'tool_calls')
+      return completion({ content: 'Proceeding with the supplied context.' })
     }))
 
     const agent = createWriteClarificationAgent({
       endpoint,
       instructions: 'Clarify only when needed.',
-      memory,
+      rag: enabledMemory,
     })
     const result = await agent.generate({ prompt: 'Write a scene at the station.' })
 
-    expect(requestCount).toBe(2)
+    expect(requestCount).toBeGreaterThanOrEqual(2)
     expect(result.staticToolCalls).toContainEqual(
       expect.objectContaining({ toolName: 'proceed_to_plan' }),
     )

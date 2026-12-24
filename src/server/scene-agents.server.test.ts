@@ -2,6 +2,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSceneDraftingAgent, createScenePlannerAgent } from './scene-agents.server'
 
+const memory = {
+  workspaceDir: '/tmp/current-workspace',
+  currentChapter: 3,
+  config: {
+    enabled: true, extractionEnabled: false, databasePath: undefined,
+    embeddingUrl: 'http://embedding.test/v1', embeddingApiKey: undefined, embeddingModel: 'test-embedding',
+    topK: 5, minimumScore: 0.45, maxPromptChars: 6000,
+  },
+}
+
 afterEach(() => vi.unstubAllGlobals())
 
 const endpoint = {
@@ -10,7 +20,7 @@ const endpoint = {
 }
 
 describe('scene agents', () => {
-  it('limits planner reads to available files and keeps the drafter tool-free', async () => {
+  it('limits planner reads to available files and exposes RAG search when drafting context is available', async () => {
     const readFile = vi.fn(async () => 'outline contents')
     const planner = createScenePlannerAgent({
       endpoint,
@@ -21,6 +31,11 @@ describe('scene agents', () => {
     const drafter = createSceneDraftingAgent({
       endpoint,
       instructions: 'Draft the approved plan.',
+    })
+    const ragDrafter = createSceneDraftingAgent({
+      endpoint,
+      instructions: 'Draft the approved plan.',
+      rag: memory,
     })
 
     expect(Object.keys(planner.tools).sort()).toEqual([
@@ -33,6 +48,15 @@ describe('scene agents', () => {
       'ask_user',
       'proceed_after_clarification',
     ])
+    expect(Object.keys(ragDrafter.tools ?? {}).sort()).toEqual([
+      'ask_user',
+      'proceed_after_clarification',
+      'search_workspace_memory',
+    ])
+    const ragTool = ragDrafter.tools?.search_workspace_memory as unknown as {
+      inputSchema?: { safeParse: (value: unknown) => { success: boolean } }
+    }
+    expect(ragTool.inputSchema?.safeParse({ query: 'continuity' }).success).toBe(true)
 
     const fileTool = planner.tools.read_workspace_file as unknown as {
       execute: (
@@ -75,6 +99,18 @@ describe('scene agents', () => {
     })
     expect(readFile).toHaveBeenCalledTimes(1)
     expect(readFile).toHaveBeenCalledWith('notes/outline.md')
+  })
+
+  it('exposes RAG memory search only when workspace retrieval context is supplied', () => {
+    const withoutMemory = createScenePlannerAgent({
+      endpoint, instructions: 'Plan the scene.', availableFiles: [], readFile: async () => null,
+    })
+    const withMemory = createScenePlannerAgent({
+      endpoint, instructions: 'Plan the scene.', availableFiles: [], readFile: async () => null, rag: memory,
+    })
+
+    expect(Object.keys(withoutMemory.tools)).not.toContain('search_workspace_memory')
+    expect(Object.keys(withMemory.tools)).toContain('search_workspace_memory')
   })
 
   it('bounds local research reads and keeps them read-only', async () => {

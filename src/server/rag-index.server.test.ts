@@ -477,8 +477,8 @@ describe('workspace-scoped RAG databases', () => {
       const databaseB = ragDatabasePath(config, workspaceB)
       expect(databaseA).not.toBe(databaseB)
       expect(ragDatabasePath(config, workspaceA)).toBe(databaseA)
-      expect(ragDatabasePath({ ...config, databasePath: join(root, 'configured-memory.duckdb') }, workspaceA))
-        .not.toBe(ragDatabasePath({ ...config, databasePath: join(root, 'configured-memory.duckdb') }, workspaceB))
+      expect(ragDatabasePath({ ...config, databasePath: join(root, 'configured-rag.duckdb') }, workspaceA))
+        .not.toBe(ragDatabasePath({ ...config, databasePath: join(root, 'configured-rag.duckdb') }, workspaceB))
 
       for (const [workspaceDir, databasePath] of [[workspaceA, databaseA], [workspaceB, databaseB]]) {
         const store = await openRagStore(databasePath)
@@ -510,8 +510,8 @@ describe('workspace-scoped RAG databases', () => {
   })
 })
 
-describe('legacy memory cleanup', () => {
-  it('removes legacy memories on RAG store startup while preserving RAG tables', async () => {
+describe('legacy data preservation', () => {
+  it('leaves unrelated existing tables and records untouched while creating RAG tables', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'margin-rag-cleanup-'))
     const databasePath = join(dir, 'legacy.duckdb')
     const { DuckDBInstance } = await import('@duckdb/node-api')
@@ -529,8 +529,8 @@ describe('legacy memory cleanup', () => {
       const oldMemories = await store.all('SELECT * FROM memories')
       const oldMentions = await store.all('SELECT * FROM memory_mentions')
       const ragTables = await store.all(`SELECT table_name FROM information_schema.tables WHERE table_name IN ('rag_documents', 'rag_chunks')`)
-      expect(oldMemories).toEqual([])
-      expect(oldMentions).toEqual([])
+      expect(oldMemories).toEqual([{ memory_id: 'legacy-id', content: 'old extracted memory' }])
+      expect(oldMentions).toEqual([{ memory_id: 'legacy-id', file_path: 'chapters/old.md' }])
       expect(ragTables.map(row => row.table_name).sort()).toEqual(['rag_chunks', 'rag_documents'])
       await store.close()
     } finally {

@@ -1,14 +1,16 @@
 # Workspace Index
 
-Workspace indexing is optional and disabled until memory is enabled on the
-server and an embedding model is configured for the active endpoint. Open
+Workspace indexing is optional and disabled until `MARGIN_RAG_ENABLED` is true
+and an embedding model is configured for the active endpoint. Open
 **Workspace Settings** from the gear button beside the workspace switcher to
 search indexed material, inspect document types, and sync the active workspace.
 
 The workspace's Markdown/text files are the source of truth. DuckDB stores a
 disposable search index of documents and chunks; it can be rebuilt from files.
-The former extracted/user-managed memory store and archive controls are no
-longer used by chat retrieval.
+The former extracted/user-managed memory routes and automatic extraction have
+been removed. Existing legacy memory database files are left untouched on disk,
+but are no longer opened or searched; legacy data is not automatically migrated
+into the file-derived RAG index.
 
 Each workspace has its own derived RAG index. After upgrading to a version
 with workspace-isolated indexes, run **Sync workspace** for each workspace to
@@ -73,6 +75,10 @@ indexing failures are best-effort and do not fail a chat request.
 
 Indexing sends eligible workspace file text and search queries to the configured
 embedding provider. Configure the embedding model under global **Settings →
-Endpoints**. API responses do not include provider credentials, vectors, or the
+Endpoints**. Optional `MARGIN_RAG_ENABLED`, `MARGIN_RAG_DB_PATH`,
+`MARGIN_RAG_TOP_K`, `MARGIN_RAG_MIN_SCORE`, and `MARGIN_RAG_MAX_PROMPT_CHARS`
+variables control the workspace index. The endpoint URL, key, and embedding model
+come from the active endpoint; extracted-memory settings were removed. API
+responses do not include provider credentials, vectors, or the
 database path. The index is workspace-scoped using the active request's
 workspace context.

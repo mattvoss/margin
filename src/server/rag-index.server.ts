@@ -4,7 +4,7 @@ import { DuckDBInstance, type DuckDBConnection, type DuckDBValue } from '@duckdb
 import { readFile } from 'node:fs/promises'
 import { DATA_ROOT } from './env.server'
 import { isRagExcluded, isSubpath, listIndexableTextFiles, readRagExclusions, resolveWorkspacePath } from './storage.server'
-import type { MemoryConfig } from './memory.server'
+import type { RagConfig } from './rag-config.server'
 
 export type DocumentType = 'chapter' | 'character' | 'world' | 'document'
 export type ChunkType = 'prose' | 'scene_summary' | 'lore' | 'character_sheet' | 'document'
@@ -190,29 +190,6 @@ const CHUNK_METADATA_MIGRATIONS = [
   'ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS timeline_marker VARCHAR',
 ]
 
-/**
- * One-time cleanup for deployments upgrading from the former extracted-memory
- * store. The RAG database is now the sole index: if a legacy database exists,
- * clear its memory rows and mentions on first RAG-store startup. This never
- * touches workspace source files or the new rag_documents/rag_chunks tables.
- */
-async function removeLegacyMemories(connection: DuckDBConnection): Promise<void> {
-  try {
-    const tables = await all<{ table_name: string }>(connection, `
-      SELECT table_name FROM information_schema.tables
-      WHERE table_schema = 'main' AND table_name IN ('memories', 'memory_mentions')
-    `)
-    const names = new Set(tables.map(table => table.table_name))
-    if (names.has('memory_mentions')) await run(connection, 'DELETE FROM memory_mentions')
-    if (names.has('memories')) await run(connection, 'DELETE FROM memories')
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('Could not remove legacy workspace memories:')) throw error
-    // Legacy databases can have older/partial schemas; surface failures rather
-    // than silently claiming cleanup succeeded.
-    throw new Error(`Could not remove legacy workspace memories: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
-  }
-}
-
 function quoteParams(params: unknown[]): DuckDBValue[] {
   return params as DuckDBValue[]
 }
@@ -247,7 +224,6 @@ export async function openRagStore(path = join(DATA_ROOT, 'novel_rag.duckdb')): 
     for (const statement of CHUNK_METADATA_MIGRATIONS) {
       await run(connection, statement)
     }
-    await removeLegacyMemories(connection)
   } catch (error) {
     await close(connection, instance)
     throw error
@@ -523,7 +499,7 @@ export function parseWorkspaceDocument(path: string, content: string): ParsedChu
 export async function syncWorkspaceIndex(input: {
   workspaceDir: string
   store: RagStore
-  config: MemoryConfig
+  config: RagConfig
   embed: RagEmbedder
   paths?: string[]
 }): Promise<RagSyncResult> {
@@ -744,7 +720,7 @@ export async function listRagChunks(store: RagStore, filePath: string): Promise<
   }))
 }
 
-/** Remove a single file's indexed document/chunks without touching its source file. */
+/** Remove one file's derived document, chunks, and scenes; keep the source file intact. */
 export async function deleteRagDocument(store: RagStore, filePath: string): Promise<boolean> {
   const documents = await store.all<{ file_path: string }>(
     'SELECT file_path FROM rag_documents WHERE file_path = ?',
@@ -1040,7 +1016,7 @@ export function formatRagContext(results: RagSearchResult[], maxChars = 8000): s
   return lines.length ? `${header}${lines.join('')}${footer}` : ''
 }
 
-export function ragDatabasePath(config: MemoryConfig, workspaceDir: string): string {
+export function ragDatabasePath(config: RagConfig, workspaceDir: string): string {
   const workspaceId = hash(resolve(workspaceDir))
   return config.databasePath
     ? `${config.databasePath}.rag-${workspaceId}`

@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { err, json, readJson } from '../server/http.server'
-import { createMemoryEmbedder, memoryConfig } from '../server/memory.server'
+import { createRagEmbedder, ragConfig } from '../server/rag-config.server'
 import { readWorkspaceFile, requestSettings, requestWorkspaceDir } from '../server/storage.server'
 import { currentChapterNumber, formatRagContext, getRagStatus, ragDatabasePath, searchRagIndex, withRagStore } from '../server/rag-index.server'
 
@@ -11,7 +11,7 @@ export const Route = createFileRoute('/api/rag/search')({
     if (!query) return err(400, 'A search query is required')
     const workspace = await requestWorkspaceDir(request)
     const settings = await requestSettings(request, body)
-    const config = memoryConfig(process.env, settings)
+    const config = ragConfig(process.env, settings)
     if (!config.enabled || !config.embeddingUrl || !config.embeddingModel) return json({ available: false, results: [], context: '' })
     let chapterPath = typeof body.currentChapterPath === 'string' ? body.currentChapterPath : null
     let chapterContent: string | null = null
@@ -30,7 +30,7 @@ export const Route = createFileRoute('/api/rag/search')({
         const results = await searchRagIndex({
           store,
           query,
-          embed: createMemoryEmbedder(config),
+          embed: createRagEmbedder(config),
           model: config.embeddingModel!,
           currentChapter,
           profile,
