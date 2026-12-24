@@ -17,6 +17,9 @@ RUN apt-get update \
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
+# Preinstall the DuckDB FTS extension for the runtime image's DuckDB version
+# and platform. RAG indexing/search loads this extension to build and query BM25.
+RUN node --input-type=module -e "import { DuckDBInstance } from '@duckdb/node-api'; const instance = await DuckDBInstance.create(':memory:'); const connection = await instance.connect(); try { await connection.run('INSTALL fts'); await connection.run('LOAD fts'); } finally { connection.disconnectSync(); instance.closeSync(); }"
 COPY --from=build /build/.output ./.output
 COPY prompts ./prompts
 COPY sample-workspace ./sample-workspace
