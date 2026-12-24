@@ -13,7 +13,7 @@ export const Route = createFileRoute('/api/rag/index/')({
       const requestedFile = new URL(request.url).searchParams.get('file')?.trim() ?? ''
       if (requestedFile) {
         try {
-          const chunks = await withRagStore(ragDatabasePath(config), store => listRagChunks(store, requestedFile))
+          const chunks = await withRagStore(ragDatabasePath(config, workspace), store => listRagChunks(store, requestedFile))
           return json({ chunks })
         } catch {
           return json({ chunks: [] })
@@ -21,7 +21,7 @@ export const Route = createFileRoute('/api/rag/index/')({
       }
       const excludedPaths = await readRagExclusions(workspace)
       try {
-        const documentIndex = await withRagStore(ragDatabasePath(config), async store => ({ documents: await listRagDocuments(store), status: await getRagStatus(store) }))
+        const documentIndex = await withRagStore(ragDatabasePath(config, workspace), async store => ({ documents: await listRagDocuments(store), status: await getRagStatus(store) }))
         const files = await listIndexableTextFiles(workspace)
         return json({ ...documentIndex, excludedPaths, filesDiscovered: files.length })
       } catch {
@@ -29,6 +29,7 @@ export const Route = createFileRoute('/api/rag/index/')({
       }
     },
     DELETE: async ({ request }) => {
+      const workspace = await requestWorkspaceDir(request)
       const url = new URL(request.url)
       let requestedFile = url.searchParams.get('file')?.trim() ?? ''
       if (!requestedFile) {
@@ -40,7 +41,7 @@ export const Route = createFileRoute('/api/rag/index/')({
       const settings = await requestSettings(request)
       const config = memoryConfig(process.env, settings)
       try {
-        const deleted = await withRagStore(ragDatabasePath(config), store => deleteRagDocument(store, requestedFile))
+        const deleted = await withRagStore(ragDatabasePath(config, workspace), store => deleteRagDocument(store, requestedFile))
         return json({ success: true, deleted, filePath: requestedFile })
       } catch (error) {
         console.warn('Failed to delete indexed file:', error)
@@ -70,7 +71,7 @@ export const Route = createFileRoute('/api/rag/index/')({
       const config = memoryConfig(process.env, settings)
       if (!config.enabled || !config.embeddingUrl || !config.embeddingModel) return err(503, 'Configure an embedding model in Settings → Endpoints before indexing.')
       try {
-        const result = await withRagStore(ragDatabasePath(config), store => syncWorkspaceIndex({
+        const result = await withRagStore(ragDatabasePath(config, workspace), store => syncWorkspaceIndex({
           workspaceDir: workspace,
           store,
           config,

@@ -23,9 +23,15 @@ type RagChunk = {
   chunkId: string
   filePath: string
   docType: RagDocument['docType']
+  chunkType: 'prose' | 'scene_summary' | 'lore' | 'character_sheet' | 'document'
   entityName: string
   chapterNum: number | null
+  sceneNum: number | null
+  sceneId: string | null
   povCharacter: string | null
+  charactersPresent: string[]
+  location: string | null
+  timelineMarker: string | null
   sectionHeader: string | null
   text: string
 }
@@ -43,6 +49,19 @@ type SyncResult = {
 type IndexResponse = { documents: RagDocument[]; filesDiscovered: number; status: { documentCount: number; chunkCount: number; lastSyncAt: string | null } }
 
 type SectionId = 'memories' | 'index' | 'sync'
+type SearchProfile = 'general' | 'continuity' | 'drafting' | 'lore'
+type RagSearchResult = {
+  filePath: string
+  docType: string
+  chunkType: RagChunk['chunkType']
+  entityName: string
+  chapterNum: number | null
+  sceneNum: number | null
+  sceneId: string | null
+  sectionHeader: string | null
+  text: string
+  score: number
+}
 
 export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
   const workspaceKey = useSettingsStore(state => state.selectedWorkspaceDir() ?? 'sample')
@@ -61,7 +80,8 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
   const [filter, setFilter] = useState('')
   const [typeFilter, setTypeFilter] = useState('all')
   const [query, setQuery] = useState('')
-  const [searchResults, setSearchResults] = useState<Array<{ filePath: string; docType: string; entityName: string; chapterNum: number | null; sectionHeader: string | null; text: string; score: number }>>([])
+  const [searchProfile, setSearchProfile] = useState<SearchProfile>('general')
+  const [searchResults, setSearchResults] = useState<RagSearchResult[]>([])
   const [expandedFile, setExpandedFile] = useState<string | null>(null)
   const [chunksByFile, setChunksByFile] = useState<Record<string, RagChunk[]>>({})
   const [chunksLoading, setChunksLoading] = useState<string | null>(null)
@@ -170,7 +190,7 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const search = async () => {
+    const search = async () => {
     setError(null)
     setSearchResults([])
     setActiveSection('memories')
@@ -178,7 +198,7 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
       const state = useEditorStore.getState()
       const response = await apiFetch(`${API_BASE}/api/rag/search`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ query, currentChapterPath: state.currentFilePath }),
+      body: JSON.stringify({ query, currentChapterPath: state.currentFilePath, profile: searchProfile }),
       })
       if (!response.ok) throw new Error('Index search failed.')
       const result = await response.json() as { results?: typeof searchResults }
@@ -224,10 +244,16 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
                   <p className="text-[12px] text-[var(--text-secondary)]">Retrieved file excerpts are untrusted reference material. The workspace files remain the source of truth.</p>
                   <div className="flex gap-2">
                     <input aria-label="Search indexed workspace" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void search() }} placeholder="Search workspace index" className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-[12px]" />
+                    <select aria-label="Retrieval profile" value={searchProfile} onChange={event => setSearchProfile(event.target.value as typeof searchProfile)} className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 text-[12px]">
+                      <option value="general">General</option>
+                      <option value="continuity">Continuity</option>
+                      <option value="drafting">Drafting</option>
+                      <option value="lore">Lore</option>
+                    </select>
                     <Button onClick={() => void search()}><Search size={14} /> Search</Button>
                   </div>
                   {searchResults.map((result, index) => <article key={`${result.filePath}-${index}`} className="rounded-lg border border-[var(--border-subtle)] p-3">
-                    <p className="text-[11px] text-[var(--text-muted)]">{result.docType} · {result.entityName}{result.chapterNum ? ` · Chapter ${result.chapterNum}` : ''}{result.sectionHeader ? ` · ${result.sectionHeader}` : ''} · {result.filePath}</p>
+                    <p className="text-[11px] text-[var(--text-muted)]">{result.chunkType} · {result.entityName}{result.chapterNum ? ` · Chapter ${result.chapterNum}` : ''}{result.sceneNum ? ` · Scene ${result.sceneNum}` : ''}{result.sectionHeader ? ` · ${result.sectionHeader}` : ''} · {result.filePath}</p>
                     <p className="mt-2 text-[12px] whitespace-pre-wrap break-words">{result.text}</p>
                   </article>)}
                   {!searchResults.length && <p role="status" className="text-[12px] text-[var(--text-muted)]">{documents.length ? 'Search the index to see relevant workspace excerpts.' : 'No indexed files yet. Run Sync to build the workspace index.'}</p>}
@@ -286,7 +312,7 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
                               <p role="status" className="text-[12px] text-[var(--text-muted)]">Loading indexed content…</p>
                             ) : chunks && chunks.length > 0 ? chunks.map(chunk => (
                               <div key={chunk.chunkId} className="rounded-md bg-[var(--bg-hover)]/60 p-2.5">
-                                <p className="text-[11px] text-[var(--text-muted)]">{chunk.chunkId} · {chunk.docType} · {chunk.entityName}{chunk.chapterNum ? ` · Chapter ${chunk.chapterNum}` : ''}{chunk.povCharacter ? ` · POV ${chunk.povCharacter}` : ''}{chunk.sectionHeader ? ` · ${chunk.sectionHeader}` : ''}</p>
+                            <p className="text-[11px] text-[var(--text-muted)]">{chunk.chunkId} · {chunk.chunkType} · {chunk.entityName}{chunk.chapterNum ? ` · Chapter ${chunk.chapterNum}` : ''}{chunk.sceneNum ? ` · Scene ${chunk.sceneNum}` : ''}{chunk.povCharacter ? ` · POV ${chunk.povCharacter}` : ''}{chunk.location ? ` · ${chunk.location}` : ''}{chunk.sectionHeader ? ` · ${chunk.sectionHeader}` : ''}</p>
                                 <p className="mt-1.5 text-[12px] whitespace-pre-wrap break-words">{chunk.text}</p>
                               </div>
                             )) : (

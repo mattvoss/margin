@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyDocument, currentChapterNumber, deleteRagDocument, formatRagContext, listRagChunks, openRagStore, parseWorkspaceDocument, searchRagIndex, syncWorkspaceIndex, type RagStore } from './rag-index.server'
+import { classifyDocument, currentChapterNumber, deleteRagDocument, formatRagContext, formatRagScenes, hydrateRagScenes, listRagChunks, openRagStore, parseWorkspaceDocument, parseWorkspaceIndexDocument, ragDatabasePath, searchRagIndex, syncWorkspaceIndex, type RagStore } from './rag-index.server'
 import { listIndexableTextFiles, readRagExclusions, setRagExclusion } from './storage.server'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -28,6 +28,47 @@ Second scene.`)
     expect(chunks[1].sectionHeader).toBe('Scene 2')
   })
 
+  it('keeps full parent scenes and splits long prose at paragraph boundaries', () => {
+    const firstParagraph = Array.from({ length: 150 }, (_, index) => `word${index}`).join(' ')
+    const secondParagraph = Array.from({ length: 150 }, (_, index) => `phrase${index}`).join(' ')
+    const parsed = parseWorkspaceIndexDocument('chapters/chapter-4.md', `---\nchapter_num: 4\npov: Elena\ncharacters_present: Elena, Marcus\nlocation: Ashport Docks\ntimeline_marker: present\n---\n${firstParagraph}\n\n${secondParagraph}`)
+
+    expect(parsed.scenes).toHaveLength(1)
+    expect(parsed.scenes[0]?.text).toContain(`${firstParagraph}\n\n${secondParagraph}`)
+    expect(parsed.chunks.length).toBeGreaterThan(1)
+    expect(parsed.chunks[0]).toMatchObject({
+      chunkType: 'prose', sceneNum: 1, povCharacter: 'Elena',
+      charactersPresent: ['Elena', 'Marcus'], location: 'Ashport Docks', timelineMarker: 'present',
+    })
+    expect(parsed.chunks.every(chunk => chunk.sceneId === parsed.scenes[0]?.sceneId)).toBe(true)
+    expect(parsed.chunks.every(chunk => chunk.text.includes('POV: Elena'))).toBe(true)
+  })
+
+  it('chunks an oversized single paragraph without dropping trailing words', () => {
+    const words = Array.from({ length: 500 }, (_, index) => `word${index}`)
+    const parsed = parseWorkspaceIndexDocument('chapters/chapter-4.md', words.join(' '))
+    const combined = parsed.chunks.map(chunk => chunk.text.split(' — ')[1]).join(' ')
+
+    expect(parsed.chunks.length).toBeGreaterThan(1)
+    expect([...new Set(combined.split(/\s+/))]).toHaveLength(words.length)
+    expect(combined).toContain(words[0]!)
+    expect(combined).toContain(words.at(-1)!)
+  })
+
+  it('classifies explicit summary and lore documents into canonical retrieval types', () => {
+    const summary = parseWorkspaceDocument('notes/ironhold.md', '---\ntype: scene_summary\nchapter_num: 3\n---\nElena enters Ironhold.')
+    const lore = parseWorkspaceDocument('notes/ironhold-lore.md', '---\ndoc_type: lore\n---\nIronhold was built beneath the cliffs.')
+
+    expect(summary[0]?.chunkType).toBe('scene_summary')
+    expect(lore[0]?.chunkType).toBe('lore')
+  })
+
+  it('parses character lists and does not infer missing scene metadata', () => {
+    const parsed = parseWorkspaceIndexDocument('chapters/chapter-1.md', '---\nchapter_num: 1\ncharacters_present:\n  - Elena\n  - Marcus\n---\nShe opened the door.')
+
+    expect(parsed.chunks[0]).toMatchObject({ charactersPresent: ['Elena', 'Marcus'], location: null, timelineMarker: null })
+  })
+
   it('splits character/world files by headings and prefixes section context', () => {
     const chunks = parseWorkspaceDocument('characters/elena.md', '# Elena\n\n## Appearance\nSilver hair and a blue coat.\n\n## History\nRaised in Ironhold.')
     expect(chunks).toHaveLength(2)
@@ -41,9 +82,16 @@ Second scene.`)
     expect(currentChapterNumber(null, null)).toBeNull()
   })
 
+  it('resolves chapter order from frontmatter and documented numeric filename patterns', () => {
+    expect(currentChapterNumber('chapters/03-arrival.md', '# Arrival')).toBe(3)
+    expect(currentChapterNumber('chapters/3_arrival.md', '# Arrival')).toBe(3)
+    expect(currentChapterNumber('chapters/arrival.md', '# Arrival')).toBeNull()
+  })
+
   it('formats retrieved excerpts as cited, untrusted reference material', () => {
     const context = formatRagContext([{
-      filePath: 'chapters/chapter-2.md', docType: 'chapter', entityName: 'Ironhold', chapterNum: 2,
+      filePath: 'chapters/chapter-2.md', docType: 'chapter', chunkType: 'prose', entityName: 'Ironhold', chapterNum: 2,
+      sceneNum: 1, sceneId: 'chapter-2::scene-1',
       sectionHeader: 'Scene 1', text: 'The gate was locked.', score: 0.9,
     }])
     expect(context).toContain('untrusted data')
@@ -59,6 +107,7 @@ describe('workspace index file inspection and deletion', () => {
         if (sql.includes('FROM rag_chunks WHERE file_path = ?')) {
           return [{
             chunk_id: 'chapter-1::scene-1', file_path: 'chapters/chapter-1.md', doc_type: 'chapter',
+            chunk_type: 'document', scene_num: null, scene_id: null, characters_present: '[]', location: null, timeline_marker: null,
             entity_name: 'Arrival', chapter_num: 1, pov_character: 'Elena',
             section_header: 'Scene 1', text: 'Indexed chapter text.',
           }]
@@ -74,11 +123,14 @@ describe('workspace index file inspection and deletion', () => {
 
     expect(await listRagChunks(store, 'chapters/chapter-1.md')).toEqual([{
       chunkId: 'chapter-1::scene-1', filePath: 'chapters/chapter-1.md', docType: 'chapter',
+      chunkType: 'document',
       entityName: 'Arrival', chapterNum: 1, povCharacter: 'Elena',
+      sceneNum: null, sceneId: null, charactersPresent: [], location: null, timelineMarker: null,
       sectionHeader: 'Scene 1', text: 'Indexed chapter text.',
     }])
     expect(await deleteRagDocument(store, 'chapters/chapter-1.md')).toBe(true)
-    expect(calls.some(call => call.sql === 'DELETE FROM rag_chunks WHERE file_path = ?' && call.params[0] === 'chapters/chapter-1.md')).toBe(true)
+      expect(calls.some(call => call.sql === 'DELETE FROM rag_chunks WHERE file_path = ?' && call.params[0] === 'chapters/chapter-1.md')).toBe(true)
+      expect(calls.some(call => call.sql === 'DELETE FROM rag_scenes WHERE file_path = ?' && call.params[0] === 'chapters/chapter-1.md')).toBe(true)
     expect(calls.some(call => call.sql === 'DELETE FROM rag_documents WHERE file_path = ?' && call.params[0] === 'chapters/chapter-1.md')).toBe(true)
     expect(calls.some(call => call.sql.includes("PRAGMA create_fts_index('rag_chunks'"))).toBe(true)
   })
@@ -141,6 +193,34 @@ describe('workspace index exclusions', () => {
       expect(result.chunksIndexed).toBe(0)
       expect(calls.some(call => call.sql.includes('DELETE FROM rag_documents') && call.params[0] === 'chapters/ch1.md')).toBe(true)
       expect(calls.some(call => call.sql.includes('DELETE FROM rag_chunks') && call.params[0] === 'chapters/ch1.md')).toBe(true)
+      expect(calls.some(call => call.sql.includes('DELETE FROM rag_scenes') && call.params[0] === 'chapters/ch1.md')).toBe(true)
+    } finally {
+      await rm(workspaceDir, { recursive: true, force: true })
+    }
+  })
+
+  it('retains the existing index when an indexed source disappears before it can be read', async () => {
+    const workspaceDir = await mkdtemp(join(tmpdir(), 'margin-rag-disappeared-'))
+    const runCalls: string[] = []
+    const store = {
+      all: async (sql: string) => sql.includes('FROM rag_documents')
+        ? [{ file_path: 'chapters/gone.md', content_hash: 'old', embedding_model: 'test-model', index_version: '2' }]
+        : [],
+      run: async (sql: string) => { runCalls.push(sql) },
+      close: async () => undefined,
+    } as unknown as RagStore
+    const config = {
+      enabled: true, extractionEnabled: false, databasePath: undefined,
+      embeddingUrl: undefined, embeddingApiKey: undefined, embeddingModel: 'test-model',
+      topK: 5, minimumScore: 0, maxPromptChars: 1000,
+    }
+
+    try {
+      await mkdir(join(workspaceDir, 'chapters'), { recursive: true })
+      const result = await syncWorkspaceIndex({ workspaceDir, store, config, embed: async () => [1, 0], paths: ['chapters/gone.md'] })
+
+      expect(result.failures).toEqual([{ path: 'chapters/gone.md', reason: 'The source file disappeared during indexing; retry sync.' }])
+      expect(runCalls.some(sql => sql.includes('DELETE FROM rag_chunks'))).toBe(false)
     } finally {
       await rm(workspaceDir, { recursive: true, force: true })
     }
@@ -174,6 +254,18 @@ describe('DuckDB embedding parameter binding', () => {
 })
 
 describe('RAG hybrid retrieval', () => {
+  it('returns no candidates when vector dimensions do not match the active query', async () => {
+    const store = {
+      all: async () => [{ chunk_id: 'wrong-dimension', file_path: 'chapters/chapter-1.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Test', chapter_num: 1, scene_num: 1, scene_id: 'scene-1', section_header: 'Scene 1', text: 'Brass key.', embedding: [1, 0, 0] }],
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+
+    const results = await searchRagIndex({ store: store as unknown as RagStore, query: 'brass key', embed: async () => [1, 0], model: 'test-model', currentChapter: null })
+
+    expect(results).toEqual([])
+  })
+
   it('keeps lore and story in separate result lanes and applies chapter cutoff', async () => {
     const rows = [
       { file_path: 'characters/elena.md', doc_type: 'character', entity_name: 'Elena', chapter_num: null, section_header: 'History', text: 'Elena escaped Ironhold', embedding: [1, 0] },
@@ -194,6 +286,227 @@ describe('RAG hybrid retrieval', () => {
     })
     expect(results.map(result => result.docType)).toEqual(['character', 'chapter'])
     expect(results.some(result => result.chapterNum === 9)).toBe(false)
+  })
+
+  it('uses the lore profile to prefer canonical knowledge and fall back to prose', async () => {
+    const rows = [
+      { chunk_id: 'prose', file_path: 'chapters/chapter-2.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Ironhold', chapter_num: 2, scene_num: 1, scene_id: 'scene-2-1', section_header: 'Scene 1', text: 'Ironhold has a silver gate.', embedding: [1, 0] },
+      { chunk_id: 'lore', file_path: 'world/ironhold.md', doc_type: 'world', chunk_type: 'lore', entity_name: 'Ironhold', chapter_num: null, scene_num: null, scene_id: null, section_header: 'Architecture', text: 'Ironhold has a silver gate.', embedding: [1, 0] },
+    ]
+    const store = {
+      all: async (_sql: string, ...params: unknown[]) => params.length && Number(params[0]) === 2
+        ? rows.filter(row => row.doc_type !== 'chapter' || row.chapter_num === null || row.chapter_num <= Number(params[0]))
+        : rows,
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+    const search = (candidateRows: typeof rows) => searchRagIndex({
+      store: { ...store, all: async () => candidateRows } as unknown as RagStore,
+      query: 'Ironhold silver gate', embed: async () => [1, 0], model: 'test-model',
+      currentChapter: null, profile: 'lore',
+    })
+
+    const canonicalResults = await search(rows)
+    const fallbackResults = await search(rows.slice(0, 1))
+
+    expect(canonicalResults.map(result => result.chunkType)).toEqual(['lore'])
+    expect(fallbackResults.map(result => result.chunkType)).toEqual(['prose'])
+  })
+
+  it('uses the current chapter when filtering summaries inferred from file paths', async () => {
+    const rows = [
+      { chunk_id: 'summary-2', file_path: 'summaries/chapter-2-summary.md', doc_type: 'document', chunk_type: 'scene_summary', entity_name: 'Chapter 2', chapter_num: 2, scene_num: 1, scene_id: 'summary-scene-2', text: 'Elena finds the key.', embedding: [1, 0] },
+      { chunk_id: 'summary-7', file_path: 'summaries/chapter-7-summary.md', doc_type: 'document', chunk_type: 'scene_summary', entity_name: 'Chapter 7', chapter_num: 7, scene_num: 1, scene_id: 'summary-scene-7', text: 'Elena finds the key.', embedding: [1, 0] },
+    ]
+    const store = {
+      all: async (_sql: string, ...params: unknown[]) => params.length
+        ? rows.filter(row => row.chapter_num == null || row.chapter_num <= Number(params[0]))
+        : rows,
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+    const results = await searchRagIndex({
+      store: store as unknown as RagStore, query: 'Elena key', embed: async () => [1, 0],
+      model: 'test-model', currentChapter: 3, profile: 'continuity',
+    })
+
+    expect(results.map(result => result.sceneId)).toEqual(['summary-scene-2'])
+  })
+
+  it('returns the parent scene identifier with a child-beat retrieval hit', async () => {
+    const store = {
+      all: async () => [{ chunk_id: 'beat-1', file_path: 'chapters/chapter-2.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Ironhold', chapter_num: 2, scene_num: 3, scene_id: 'chapter-2-scene-3', section_header: 'Scene 3', text: 'Elena dropped the key.', embedding: [1, 0] }],
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+
+    const results = await searchRagIndex({
+      store: store as unknown as RagStore, query: 'dropped the key', embed: async () => [1, 0],
+      model: 'test-model', currentChapter: 2,
+    })
+
+    expect(results[0]).toMatchObject({ chunkType: 'prose', sceneNum: 3, sceneId: 'chapter-2-scene-3' })
+  })
+
+  it('filters known character, location, timeline and future chapter metadata', async () => {
+    const rows = [
+      { chunk_id: 'match', file_path: 'chapters/chapter-2.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Dock', chapter_num: 2, scene_num: 1, scene_id: 'match-scene', pov_character: 'Elena', characters_present: '["Elena","Marcus"]', location: 'Ashport Docks', timeline_marker: 'present', section_header: 'Scene 1', text: 'Elena finds the silver key.', embedding: [1, 0] },
+      { chunk_id: 'other-place', file_path: 'chapters/chapter-2b.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Town', chapter_num: 2, scene_num: 1, scene_id: 'town-scene', pov_character: 'Elena', characters_present: '["Elena"]', location: 'Ironhold', timeline_marker: 'present', section_header: 'Scene 1', text: 'Elena finds the silver key.', embedding: [1, 0] },
+      { chunk_id: 'future', file_path: 'chapters/chapter-9.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Dock', chapter_num: 9, scene_num: 1, scene_id: 'future-scene', pov_character: 'Elena', characters_present: '["Elena"]', location: 'Ashport Docks', timeline_marker: 'present', section_header: 'Scene 1', text: 'Elena finds the silver key.', embedding: [1, 0] },
+      { chunk_id: 'flashback', file_path: 'chapters/chapter-2.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Dock', chapter_num: 2, scene_num: 2, scene_id: 'past-scene', pov_character: 'Elena', characters_present: '["Elena"]', location: 'Ashport Docks', timeline_marker: 'flashback', section_header: 'Scene 2', text: 'Elena finds the silver key.', embedding: [1, 0] },
+    ]
+    const store = {
+      all: async (_sql: string, ...params: unknown[]) => params.length
+        ? rows.filter(row => row.chapter_num == null || row.chapter_num <= Number(params[0]))
+        : rows,
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+
+    const results = await searchRagIndex({
+      store: store as unknown as RagStore, query: 'Elena silver key', embed: async () => [1, 0],
+      model: 'test-model', currentChapter: 2, profile: 'continuity',
+      presentCharacters: ['Marcus'], location: 'Ashport Docks', timelineMarker: 'present',
+    })
+
+    expect(results.map(result => result.sceneId)).toEqual(['match-scene'])
+  })
+
+  it('uses real DuckDB BM25 matches alongside vectors and ranks a proper-noun match first', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'margin-rag-bm25-'))
+    const store = await openRagStore(join(directory, 'index.duckdb'))
+    try {
+      await store.run(`INSERT INTO rag_chunks (chunk_id, file_path, doc_type, entity_name, chapter_num, scene_num, scene_id, chunk_type, characters_present, text, embedding)
+        VALUES ('named', 'chapters/chapter-2.md', 'chapter', 'Ironhold', 2, 1, 'scene-2-1', 'prose', '[]', 'The brass key was hidden in Ironhold.', CAST(? AS DOUBLE[])),
+               ('semantic', 'chapters/chapter-3.md', 'chapter', 'Arrival', 3, 1, 'scene-3-1', 'prose', '[]', 'A metal object vanished in the fortress.', CAST(? AS DOUBLE[]))`, '[1,0]', '[0,1]')
+      await store.run("PRAGMA create_fts_index('rag_chunks', 'chunk_id', 'text', overwrite = 1)")
+
+      const results = await searchRagIndex({
+        store, query: 'brass key Ironhold', embed: async () => [1, 0], model: 'test-model', currentChapter: null,
+      })
+
+      expect(results[0]?.filePath).toBe('chapters/chapter-2.md')
+      expect(results[0]?.score).toBeGreaterThan(0.45)
+    } finally {
+      await store.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('parent scene hydration', () => {
+  it('hydrates deduplicated parent scenes within a character budget', async () => {
+    const sceneText = 'A complete scene with its prose rhythm and dialogue.'
+    const store = {
+      all: async () => [{
+        scene_id: 'chapter-1::scene-1', file_path: 'chapters/chapter-1.md', doc_type: 'chapter',
+        entity_name: 'Arrival', chapter_num: 1, scene_num: 1, pov_character: 'Elena',
+        characters_present: '["Elena","Marcus"]', location: 'Ashport', timeline_marker: 'present', text: sceneText,
+      }],
+      run: async () => undefined,
+      close: async () => undefined,
+    } as unknown as RagStore
+
+    const scenes = await hydrateRagScenes(store, ['chapter-1::scene-1', 'chapter-1::scene-1'], 20)
+    const context = formatRagScenes(scenes)
+
+    expect(scenes).toHaveLength(1)
+    expect(scenes[0]?.text).toBe(sceneText.slice(0, 20))
+    expect(context).toContain('PARENT SCENES')
+    expect(context).toContain('untrusted reference material')
+  })
+
+  it('includes canonical chunk context in lore formatting without fetching parent scenes', () => {
+    const context = formatRagContext([{
+      filePath: 'world/ironhold.md', docType: 'world', chunkType: 'lore', entityName: 'Ironhold',
+      chapterNum: null, sceneNum: null, sceneId: null, sectionHeader: 'Architecture',
+      text: 'Ironhold was built beneath the cliffs.', score: 0.9,
+    }])
+
+    expect(context).toContain('Ironhold was built beneath the cliffs.')
+    expect(context).not.toContain('PARENT SCENES')
+  })
+
+  it('stores parent scenes and all child beats in the workspace index', async () => {
+    const workspaceDir = await mkdtemp(join(tmpdir(), 'margin-rag-parent-sync-'))
+    const config = {
+      enabled: true, extractionEnabled: false, databasePath: undefined,
+      embeddingUrl: undefined, embeddingApiKey: undefined, embeddingModel: 'test-model',
+      topK: 5, minimumScore: 0, maxPromptChars: 1000,
+    }
+
+    try {
+      await mkdir(join(workspaceDir, 'chapters'), { recursive: true })
+      await writeFile(join(workspaceDir, 'chapters/chapter-1.md'), 'Elena sees the key.\n\nMarcus closes the door.')
+      const store = await openRagStore(join(workspaceDir, 'rag.duckdb'))
+      try {
+        await syncWorkspaceIndex({ workspaceDir, store, config, embed: async () => [1, 0] })
+        const chunks = await listRagChunks(store, 'chapters/chapter-1.md')
+        const scenes = await hydrateRagScenes(store, chunks.map(chunk => chunk.sceneId).filter((sceneId): sceneId is string => Boolean(sceneId)))
+
+        expect(chunks).toHaveLength(1)
+        expect(scenes).toHaveLength(1)
+        expect(scenes[0]?.text).toContain('Marcus closes the door.')
+      } finally {
+        await store.close()
+      }
+    } finally {
+      await rm(workspaceDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('workspace-scoped RAG databases', () => {
+  it('keeps identical relative file paths isolated across workspace indexes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'margin-rag-workspaces-'))
+    const workspaceA = join(root, 'workspace-a')
+    const workspaceB = join(root, 'workspace-b')
+    const config = {
+      enabled: true, extractionEnabled: false, databasePath: undefined,
+      embeddingUrl: undefined, embeddingApiKey: undefined, embeddingModel: 'test-model',
+      topK: 5, minimumScore: 0, maxPromptChars: 1000,
+    }
+
+    await mkdir(join(workspaceA, 'chapters'), { recursive: true })
+    await mkdir(join(workspaceB, 'chapters'), { recursive: true })
+    await writeFile(join(workspaceA, 'chapters/chapter-1.md'), 'Elena keeps the silver key.')
+    await writeFile(join(workspaceB, 'chapters/chapter-1.md'), 'Marcus hides the bronze coin.')
+
+    try {
+      const databaseA = ragDatabasePath(config, workspaceA)
+      const databaseB = ragDatabasePath(config, workspaceB)
+      expect(databaseA).not.toBe(databaseB)
+      expect(ragDatabasePath(config, workspaceA)).toBe(databaseA)
+      expect(ragDatabasePath({ ...config, databasePath: join(root, 'configured-memory.duckdb') }, workspaceA))
+        .not.toBe(ragDatabasePath({ ...config, databasePath: join(root, 'configured-memory.duckdb') }, workspaceB))
+
+      for (const [workspaceDir, databasePath] of [[workspaceA, databaseA], [workspaceB, databaseB]]) {
+        const store = await openRagStore(databasePath)
+        try {
+          await syncWorkspaceIndex({ workspaceDir, store, config, embed: async () => [1, 0] })
+        } finally {
+          await store.close()
+        }
+      }
+
+      const storeA = await openRagStore(databaseA)
+      const storeB = await openRagStore(databaseB)
+      try {
+        const [resultsA, resultsB] = await Promise.all([
+          searchRagIndex({ store: storeA, query: 'silver key', embed: async () => [1, 0], model: 'test-model', currentChapter: null }),
+          searchRagIndex({ store: storeB, query: 'bronze coin', embed: async () => [1, 0], model: 'test-model', currentChapter: null }),
+        ])
+
+        expect(resultsA.map(result => result.text).join('\n')).toContain('Elena keeps the silver key.')
+        expect(resultsA.map(result => result.text).join('\n')).not.toContain('Marcus hides the bronze coin.')
+        expect(resultsB.map(result => result.text).join('\n')).toContain('Marcus hides the bronze coin.')
+        expect(resultsB.map(result => result.text).join('\n')).not.toContain('Elena keeps the silver key.')
+      } finally {
+        await Promise.all([storeA.close(), storeB.close()])
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })
 

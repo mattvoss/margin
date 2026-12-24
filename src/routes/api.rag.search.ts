@@ -19,8 +19,12 @@ export const Route = createFileRoute('/api/rag/search')({
       try { chapterContent = await readWorkspaceFile(chapterPath, workspace) } catch { chapterPath = null }
     }
     const currentChapter = currentChapterNumber(chapterPath, chapterContent)
+    const requestedProfile = body.profile
+    const profile = requestedProfile === 'continuity' || requestedProfile === 'drafting' || requestedProfile === 'lore'
+      ? requestedProfile
+      : 'general'
     try {
-      const { hasIndex, results } = await withRagStore(ragDatabasePath(config), async store => {
+      const { hasIndex, results } = await withRagStore(ragDatabasePath(config, workspace), async store => {
         const status = await getRagStatus(store)
         if (status.documentCount === 0) return { hasIndex: false, results: [] }
         const results = await searchRagIndex({
@@ -29,12 +33,13 @@ export const Route = createFileRoute('/api/rag/search')({
           embed: createMemoryEmbedder(config),
           model: config.embeddingModel!,
           currentChapter,
+          profile,
+          minimumScore: config.minimumScore,
         })
         return { hasIndex: true, results }
       })
       if (!hasIndex) return json({ available: true, currentChapter, results: [], context: '' })
-      const relevant = results.filter(result => result.score >= config.minimumScore)
-      return json({ available: true, currentChapter, results: relevant, context: formatRagContext(relevant, config.maxPromptChars) })
+      return json({ available: true, currentChapter, results, context: formatRagContext(results, config.maxPromptChars) })
     } catch (error) {
       console.warn('Workspace RAG search failed:', error)
       return json({ available: false, results: [], context: '' })

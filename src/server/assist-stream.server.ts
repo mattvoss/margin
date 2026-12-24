@@ -81,7 +81,7 @@ import {
 import { splitThinkingTags, ThinkingTagFilter } from './thinking-filter.server'
 import { tool, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
-import { formatRagContext, currentChapterNumber, ragDatabasePath, searchRagIndex, withRagStore } from './rag-index.server'
+import { formatRagContext, formatRagScenes, currentChapterNumber, ragDatabasePath, searchAndHydrateRagScenes, searchRagIndex, withRagStore } from './rag-index.server'
 import { createMemoryEmbedder, memoryConfig } from './memory.server'
 import { scheduleCurrentStateReview } from './current-state-review.server'
 import { WRITING_PIPELINE_STAGES, runWritingPipeline } from './writing-pipeline.server'
@@ -698,16 +698,26 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               try {
                 const chapterPath = payload.active_file_path ?? null
                 const chapterContent = chapterPath ? await readWorkspaceFile(chapterPath, ws).catch(() => null) : null
-                const results = ragConfig.enabled && ragConfig.embeddingModel
-                  ? await withRagStore(ragDatabasePath(ragConfig), store => searchRagIndex({
+                const retrieval = ragConfig.enabled && ragConfig.embeddingModel
+                  ? await withRagStore(ragDatabasePath(ragConfig, ws), store => searchAndHydrateRagScenes({
                     store,
-                    query: payload.message,
-                    embed: createMemoryEmbedder(ragConfig),
+                  query: payload.message,
+                  embed: createMemoryEmbedder(ragConfig),
                     model: ragConfig.embeddingModel!,
                     currentChapter: currentChapterNumber(chapterPath, chapterContent),
+                    maxPromptChars: ragConfig.maxPromptChars,
+                    minimumScore: ragConfig.minimumScore,
                   }))
-                  : []
-                recalledMemory = formatRagContext(results.filter(result => result.score >= ragConfig.minimumScore), ragConfig.maxPromptChars)
+                  : null
+
+                if (retrieval) {
+                  const relevant = retrieval.results
+                  const canonicalContextChars = Math.floor(ragConfig.maxPromptChars / 2)
+                  recalledMemory = [
+                    formatRagContext(relevant.filter(result => result.chunkType !== 'prose'), canonicalContextChars),
+                    formatRagScenes(retrieval.scenes, ragConfig.maxPromptChars - canonicalContextChars),
+                  ].filter(Boolean).join('\n\n')
+                }
               } catch (error) {
                 console.warn(`Scene drafter workspace index recall unavailable: ${errMsg(error)}`)
               }
@@ -1919,12 +1929,14 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                 const chapterContent = chapterPath ? await readWorkspaceFile(chapterPath, ws).catch(() => null) : null
                 const chapter = currentChapterNumber(chapterPath, chapterContent)
                 const results = chatMemoryConfig.enabled && chatMemoryConfig.embeddingModel
-                  ? await withRagStore(ragDatabasePath(chatMemoryConfig), store => searchRagIndex({
+                  ? await withRagStore(ragDatabasePath(chatMemoryConfig, ws), store => searchRagIndex({
                     store,
                     query: requestMessage,
                     embed: createMemoryEmbedder(chatMemoryConfig),
                     model: chatMemoryConfig.embeddingModel!,
                     currentChapter: chapter,
+                    profile: 'continuity',
+                    minimumScore: chatMemoryConfig.minimumScore,
                   }))
                   : []
                 const relevant = results.filter(result => result.score >= chatMemoryConfig.minimumScore)
