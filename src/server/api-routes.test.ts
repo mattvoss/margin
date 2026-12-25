@@ -412,7 +412,7 @@ describe('assist', () => {
         tools?: Array<{ function?: { name?: string } }>
       }
       const isClarifier = body.tools?.some((candidate) =>
-        candidate.function?.name === 'ask_user',
+        candidate.function?.name === 'proceed_to_plan',
       )
       if (isClarifier) {
         clarificationCalls++
@@ -571,7 +571,7 @@ describe('assist', () => {
       const body = JSON.parse(String(init?.body ?? '{}')) as {
         tools?: Array<{ function?: { name?: string } }>
       }
-      if (body.tools?.some((candidate) => candidate.function?.name === 'ask_user')) {
+      if (body.tools?.some((candidate) => candidate.function?.name === 'proceed_to_plan')) {
         return toolCallResponse('proceed_to_plan', {}, 'call-proceed-directly')
       }
       stageCalls++
@@ -637,7 +637,7 @@ describe('assist', () => {
         messages?: Array<{ content?: unknown }>
         tools?: Array<{ function?: { name?: string } }>
       }
-      if (body.tools?.some((candidate) => candidate.function?.name === 'ask_user')) {
+      if (body.tools?.some((candidate) => candidate.function?.name === 'proceed_to_plan')) {
         return toolCallResponse('proceed_to_plan', {}, 'call-eval-proceed')
       }
       const prompt = JSON.stringify(body.messages ?? [])
@@ -706,7 +706,7 @@ describe('assist', () => {
         messages?: Array<{ content?: unknown }>
         tools?: Array<{ function?: { name?: string } }>
       }
-      if (body.tools?.some((candidate) => candidate.function?.name === 'ask_user')) {
+      if (body.tools?.some((candidate) => candidate.function?.name === 'proceed_to_plan')) {
         return toolCallResponse('proceed_to_plan', {}, 'call-invalid-eval-proceed')
       }
       if (JSON.stringify(body.messages ?? []).includes('advisory reviewer')) {
@@ -832,7 +832,13 @@ describe('assist', () => {
           .filter((event) => event.status === 'thinking_chunk')
           .map((event) => event.chunk)
           .join(''),
-      ).toBe('private reasoning')
+      ).toContain('Expanded draft instruction')
+      const streamedThinking = events
+        .filter((event) => event.status === 'thinking_chunk')
+        .map((event) => event.chunk)
+        .join('')
+      expect(streamedThinking).toContain('Core request: hi')
+      expect(streamedThinking).toContain('private reasoning')
       expect(events.find((event) => event.status === 'subagent_started')).toMatchObject({
         subagent: 'chat',
         name: 'Chat',

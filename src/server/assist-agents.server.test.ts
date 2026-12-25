@@ -229,7 +229,7 @@ describe('SimpleAssist agents', () => {
     expect(agents.every(agent => Object.keys(agent.tools ?? {}).includes('search_workspace_memory'))).toBe(true)
   })
 
-  it('keeps RAG unavailable agents tool-free', () => {
+  it('provides the questionnaire to every story-facing agent even when RAG is unavailable', () => {
     const agents = [
       createAssistPlannerAgent({ endpoint, instructions: 'Plan.' }),
       createAssistEditAgent({ endpoint, instructions: 'Edit.' }),
@@ -239,7 +239,9 @@ describe('SimpleAssist agents', () => {
       createAssistChatAgent({ endpoint, instructions: 'Chat.' }),
     ]
 
+    expect(agents.every(agent => Object.keys(agent.tools ?? {}).includes('ask_user'))).toBe(true)
     expect(agents.every(agent => !Object.keys(agent.tools ?? {}).includes('search_workspace_memory'))).toBe(true)
+    expect(agents.find(agent => Object.keys(agent.tools ?? {}).includes('ask_user'))?.tools?.['ask_user']).toBeDefined()
   })
 
   it('exposes workspace RAG to edit, writing, evaluation, and post-process agents when supplied', () => {

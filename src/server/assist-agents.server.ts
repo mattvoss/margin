@@ -48,12 +48,14 @@ const logLogprobs = (event: string, fields: Record<string, unknown>) => {
   console.log(JSON.stringify({ event, ...fields }))
 }
 
-function askUserTool() {
-  return tool({
-    description: 'Pause and use the writer questionnaire for every currently known material ambiguity that cannot be resolved from supplied context or workspace RAG. Additional questionnaire rounds can be requested after the writer answers.',
-    inputSchema: clarificationQuestionsSchema,
-    outputSchema: z.object({ answers: z.record(z.string(), z.string()) }),
-  })
+function clarificationTools() {
+  return {
+    ask_user: tool({
+      description: 'Pause and use the writer questionnaire for all currently known material ambiguities; ask more rounds after answers reveal further questions.',
+      inputSchema: clarificationQuestionsSchema,
+      outputSchema: z.object({ answers: z.record(z.string(), z.string()) }),
+    }),
+  }
 }
 
 function ragTools(rag: RagToolContext | undefined) {
@@ -245,8 +247,8 @@ export function createAssistPlannerAgent(input: {
   return new ToolLoopAgent({
     model: createAssistAgentModel(input.endpoint),
     instructions: [input.instructions, ragInstructions(input.rag), ragSearchGuidance(input.rag), clarificationInstruction(input.rag)].filter(Boolean).join('\n\n'),
-    tools: { ask_user: askUserTool(), ...(ragTools(input.rag) ?? {}) },
-    stopWhen: [hasToolCall('ask_user'), isStepCount(input.rag ? 5 : 3)],
+    tools: { ...clarificationTools(), ...(ragTools(input.rag) ?? {}) },
+    stopWhen: [hasToolCall('ask_user'), isStepCount(input.rag ? 6 : 3)],
     temperature: input.temperature ?? 0.3,
     maxOutputTokens: input.maxOutputTokens ?? 800,
   })
@@ -263,8 +265,8 @@ export function createAssistEditAgent(input: {
   return new ToolLoopAgent({
     model: createAssistAgentModel(input.endpoint),
     instructions: [input.instructions, ragInstructions(input.rag), ragSearchGuidance(input.rag), clarificationInstruction(input.rag)].filter(Boolean).join('\n\n'),
-    tools: { ask_user: askUserTool(), ...(ragTools(input.rag) ?? {}) },
-    stopWhen: [hasToolCall('ask_user'), isStepCount(input.rag ? 5 : 3)],
+    tools: { ...clarificationTools(), ...(ragTools(input.rag) ?? {}) },
+    stopWhen: [hasToolCall('ask_user'), isStepCount(input.rag ? 6 : 3)],
     temperature: input.temperature ?? 0.7,
     ...(input.maxOutputTokens != null ? { maxOutputTokens: input.maxOutputTokens } : {}),
   })
@@ -296,8 +298,8 @@ export function createWriteStageAgent(input: {
   return new ToolLoopAgent({
     model: createAssistAgentModel(input.endpoint),
     instructions: [input.instructions, ragInstructions(input.rag), ragSearchGuidance(input.rag), clarificationInstruction(input.rag)].filter(Boolean).join('\n\n'),
-    tools: input.rag ? { ask_user: askUserTool(), ...(ragOnlyAgentTools(input.rag) ?? {}) } : undefined,
-    stopWhen: input.rag ? [hasToolCall('ask_user'), isStepCount(5)] : isStepCount(1),
+    tools: { ...clarificationTools(), ...(ragOnlyAgentTools(input.rag) ?? {}) },
+    stopWhen: [hasToolCall('ask_user'), isStepCount(input.rag ? 6 : 3)],
     temperature: input.temperature ?? (input.instructions.includes('finished story prose') ? 0.8 : 0.35),
     ...(input.maxOutputTokens != null ? { maxOutputTokens: input.maxOutputTokens } : {}),
   })
@@ -313,8 +315,8 @@ export function createWriteEvaluationAgent(input: {
   return new ToolLoopAgent({
     model: createAssistAgentModel(input.endpoint),
     instructions: [input.instructions, ragInstructions(input.rag), ragSearchGuidance(input.rag), clarificationInstruction(input.rag)].filter(Boolean).join('\n\n'),
-    tools: input.rag ? { ask_user: askUserTool(), ...(ragOnlyAgentTools(input.rag) ?? {}) } : undefined,
-    stopWhen: input.rag ? [hasToolCall('ask_user'), isStepCount(5)] : isStepCount(1),
+    tools: { ...clarificationTools(), ...(ragOnlyAgentTools(input.rag) ?? {}) },
+    stopWhen: [hasToolCall('ask_user'), isStepCount(input.rag ? 6 : 3)],
     temperature: 0.1,
     maxOutputTokens: input.maxOutputTokens ?? 1400,
   })
@@ -379,8 +381,8 @@ export function createAssistChatAgent(input: {
   return new ToolLoopAgent({
     model: createAssistAgentModel(input.endpoint),
     instructions: [input.instructions, ragInstructions(input.rag), ragSearchGuidance(input.rag), clarificationInstruction(input.rag)].filter(Boolean).join('\n\n'),
-    tools: { ask_user: askUserTool(), ...(ragTools(input.rag) ?? {}) },
-    stopWhen: [hasToolCall('ask_user'), isStepCount(input.rag ? 4 : 3)],
+    tools: { ...clarificationTools(), ...(ragTools(input.rag) ?? {}) },
+    stopWhen: [hasToolCall('ask_user'), isStepCount(input.rag ? 6 : 3)],
     temperature: input.temperature ?? 0.7,
     ...(input.maxOutputTokens != null ? { maxOutputTokens: input.maxOutputTokens } : {}),
   })
@@ -411,8 +413,8 @@ export function createAssistPostProcessAgent(input: {
   return new ToolLoopAgent({
     model: createAssistAgentModel({ ...input.endpoint, requestBody }),
     instructions: [input.instructions, ragInstructions(input.rag), ragSearchGuidance(input.rag), clarificationInstruction(input.rag)].filter(Boolean).join('\n\n'),
-    tools: input.rag ? { ask_user: askUserTool(), ...(ragOnlyAgentTools(input.rag) ?? {}) } : undefined,
-    stopWhen: input.rag ? [hasToolCall('ask_user'), isStepCount(5)] : isStepCount(1),
+    tools: { ...clarificationTools(), ...(ragOnlyAgentTools(input.rag) ?? {}) },
+    stopWhen: [hasToolCall('ask_user'), isStepCount(input.rag ? 6 : 3)],
     temperature: input.temperature,
     ...(input.maxOutputTokens != null ? { maxOutputTokens: input.maxOutputTokens } : {}),
   })

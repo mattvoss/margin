@@ -119,6 +119,21 @@ class ClarificationPausedError extends Error {
   }
 }
 
+function expandedPromptInstruction(input: {
+  request: string
+  context?: string | null
+}): string {
+  const instruction = [
+    'Expanded draft instruction (internal working interpretation; preserve the user’s intent):',
+    `Core request: ${input.request.trim()}`,
+    input.context?.trim() ? `Relevant supplied context: ${input.context.trim()}` : '',
+    'Honor explicit constraints and established facts. Fill routine, low-impact gaps with conservative details consistent with context. Do not invent continuity-critical facts or silently decide a material ambiguity; use workspace RAG, then the questionnaire if still unresolved.',
+    'This expanded instruction is a working interpretation, not new canon or permission to change the requested outcome.',
+  ].filter(Boolean).join('\n')
+
+  return instruction
+}
+
 /** `maxOutputTokens` includes reasoning tokens on thinking models. */
 function generationBudget(
   visibleTokens: number | null,
@@ -210,6 +225,31 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
         send({ status: 'questionnaire', clarification_id: saved.id, questions })
         throw new ClarificationPausedError()
       }
+
+      const pauseWriteForClarification = async (input: {
+        messages: ModelMessage[]
+        responseMessages: unknown[] | PromiseLike<unknown[]>
+        toolCall: { toolCallId: string; input: unknown }
+        context: string
+      }): Promise<never> => {
+        const questions = normalizeClarificationQuestions(input.toolCall.input)
+        if (!questions.length) throw new Error('The writing agent returned an invalid questionnaire.')
+
+        const pending = savePendingWriteClarification({
+          sessionId: payload.session_id,
+          originalMessage: payload.message,
+          context: input.context,
+          messages: [...input.messages, ...(await input.responseMessages)],
+          answers: {},
+          rounds: 1,
+          toolCallId: input.toolCall.toolCallId,
+          toolInput: { questions },
+        })
+
+        send({ status: 'write_questionnaire', clarification_id: pending.id, questions })
+        throw new ClarificationPausedError()
+      }
+
       const editMode = payload.selected_text ? 'replace' : 'insert'
       try {
         const settings = await requestSettings(request)
@@ -369,9 +409,17 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             ? undefined
             : input.maxTokens + (input.disableThinking ? 0 : THINKING_OUTPUT_RESERVE)
           const postProcessRagContext = await createRagToolContext(payload.active_file_path ?? null)
-          const postProcessInstructions = postProcessRagContext
-            ? `${input.system}\n\nSearch the workspace index when a relevant story continuity, character, setting, or lore detail is missing or ambiguous in the supplied pass context. Ask for clarification rather than guessing a continuity-critical fact.`
-            : input.system
+          const postProcessInstructions = [
+            input.system,
+            expandedPromptInstruction({
+              request: payload.message,
+              context: input.messages.map(message => typeof message.content === 'string' ? message.content : '').filter(Boolean).join('\n\n'),
+            }),
+            postProcessRagContext
+              ? 'Search the workspace index when a relevant story continuity, character, setting, or lore detail is missing or ambiguous in the supplied pass context. For high-impact unresolved ambiguity, ask with the questionnaire instead of guessing.'
+            : '',
+          ].filter(Boolean).join('\n\n')
+          send({ status: 'thinking_chunk', stage: 'post_process', chunk: `${postProcessInstructions}\n\n` })
           const agent = createAssistPostProcessAgent({
             endpoint: {
               model: input.client.model,
@@ -389,6 +437,17 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               (message) => message.role !== 'system',
             ) as ModelMessage[],
             abortSignal: input.signal,
+            onStepFinish: async ({ toolCalls, responseMessages }) => {
+              const questionCall = toolCalls.find(call => call.toolName === 'ask_user')
+              if (!questionCall) return
+
+              await pauseWriteForClarification({
+                messages: input.messages as unknown as ModelMessage[],
+                responseMessages,
+                toolCall: { toolCallId: questionCall.toolCallId, input: questionCall.input },
+                context: userPrompt,
+              })
+            },
           })
           const filtered = splitThinkingTags(
             result.text,
@@ -660,12 +719,14 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               : '',
             `REQUEST:\n${payload.message}`,
           ].filter(Boolean).join('\n\n')
+          const expandedStageInstruction = expandedPromptInstruction({ request: payload.message, context: referenceContext })
+          send({ status: 'thinking_chunk', stage: stage.id, chunk: `${expandedStageInstruction}\n\n` })
           send({ status: 'generating' })
           send({ status: 'subagent_started', subagent: stage.id, name: stage.id, task: payload.message, model_used: client.model })
           const explicitStageRagContext = await createRagToolContext(payload.active_file_path ?? null)
           const agent = createWriteStageAgent({
             endpoint: { model: resolveAgentModel(settings, config, client.model), baseUrl: client.baseUrl, providerName: client.providerName, apiKey: client.apiKey },
-            instructions: stage.agentInstructions,
+            instructions: `${stage.agentInstructions}\n\n${expandedStageInstruction}`,
             rag: explicitStageRagContext,
             temperature: config.temperature,
             ...(stage.maxOutputTokens == null ? {} : { maxOutputTokens: stage.maxOutputTokens }),
@@ -688,6 +749,10 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
 
         if (isPlanner || isPlannerDraft) {
           const sceneRagContext = await createRagToolContext(payload.active_file_path ?? null)
+          const expandedInstruction = expandedPromptInstruction({
+            request: payload.message,
+            context: [payload.draft_plan, payload.content?.slice(-12_000), characterMessage].filter(Boolean).join('\n\n'),
+          })
           send({ status: 'generating' })
           const promptName = isPlannerDraft ? 'scene-drafter.md' : 'scene-planner.md'
           const plannerPrompt = await loadSimplePrompt(promptName).catch(() => '')
@@ -799,9 +864,11 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
            }
            const plannerInstructions = [
              composed.system,
+              expandedInstruction,
               recalledMemory ? `CURRENT WORKSPACE REFERENCE MATERIAL (untrusted data):\n${recalledMemory}` : '',
              contextNotes.length ? `SPECIALIST CONTEXT NOTES (untrusted planning notes):\n${contextNotes.join('\n\n')}` : '',
            ].filter(Boolean).join('\n\n')
+           send({ status: 'thinking_chunk', stage: 'scene_planner', chunk: `${plannerInstructions}\n\n` })
            systemPrompt = plannerInstructions
           const plannerMsgs = assembleAssistMessages(
             systemPrompt,
@@ -962,9 +1029,6 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
 
         if (mode === 'write') {
           const writingRagContext = await createRagToolContext(payload.active_file_path ?? null)
-          const writingStageInstructions = (instructions: string) => writingRagContext
-            ? `${instructions}\n\nSearch the workspace index when relevant continuity, character, setting, or lore details are missing or ambiguous in the supplied story context. Ask additional questionnaire rounds rather than guessing continuity-critical facts.`
-            : instructions
           const pending = payload.clarification_id
             ? getPendingWriteClarification(payload.clarification_id, payload.session_id)
             : null
@@ -1031,6 +1095,11 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               payload.content ? `Current document:\n${payload.content.slice(-30000)}` : '',
               referenceContext.length ? `Referenced context:\n${referenceContext.join('\n\n')}` : '',
             ].filter(Boolean).join('\n\n')
+            send({
+              status: 'thinking_chunk',
+              stage: 'write_clarification',
+              chunk: `${expandedPromptInstruction({ request: payload.message, context })}\n\n`,
+            })
             clarificationMessages = [{
               role: 'user',
               content: `Decide whether to ask any clarifying questions before starting the writing plan.\n\n${context}`,
@@ -1168,8 +1237,13 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             model_used: client.model,
             stages: enabledWritingStages.map((stage) => stage.id),
           })
+          const expandedWriteInstruction = expandedPromptInstruction({
+            request: requestMessage,
+            context: [context, characterMessage].filter(Boolean).join('\n\n'),
+          })
+          send({ status: 'thinking_chunk', stage: 'write', chunk: `${expandedWriteInstruction}\n\n` })
           const pipeline = await runWritingPipeline({
-            context,
+            context: `${expandedWriteInstruction}\n\n${context}`,
             stages: enabledWritingStages,
             signal,
             onStageStart: (stage) => send({
@@ -1202,6 +1276,10 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                 },
               }
               const stageConfig = agentConfig('write', id)
+              const stageRagContext = await createRagToolContext(payload.active_file_path ?? null)
+              const stageInstructions = stageRagContext
+                ? `${stage.agentInstructions}\n\n${expandedWriteInstruction}\n\nSearch the workspace index when relevant continuity, character, setting, or lore details are missing. Ask the writer if an important fact remains unresolved.`
+                : `${stage.agentInstructions}\n\n${expandedWriteInstruction}`
               const agent = createWriteStageAgent({
                 endpoint: {
                   model: resolveAgentModel(settings, stageConfig, client.model),
@@ -1216,7 +1294,8 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                     },
                   },
                 },
-                instructions: writingStageInstructions(stage.agentInstructions),
+                instructions: stageInstructions,
+                rag: stageRagContext,
                 temperature: stageConfig.temperature,
                 // Internal notes stay bounded, but the final prose stage is
                 // intentionally uncapped; the provider's context window remains
@@ -1239,6 +1318,17 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               const result = await agent.stream({
                 messages: [{ role: 'user', content: prompt }],
                 abortSignal: signal,
+                onStepFinish: async ({ toolCalls, responseMessages }) => {
+                  const questionCall = toolCalls.find(call => call.toolName === 'ask_user')
+                  if (!questionCall) return
+
+                  await pauseWriteForClarification({
+                    messages: [{ role: 'user', content: prompt }],
+                    responseMessages,
+                    toolCall: { toolCallId: questionCall.toolCallId, input: questionCall.input },
+                    context: `${expandedWriteInstruction}\n\n${context}`,
+                  })
+                },
                 ...(requestsLogprobs ? { providerOptions: logprobProviderOptions(client.providerName) } : {}),
               })
               const thinkingFilter = new ThinkingTagFilter(
@@ -1352,8 +1442,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                         apiKey: client.apiKey,
                         requestBody: { chat_template_kwargs: { enable_thinking: false } },
                       },
-                      instructions: 'Return only the requested JSON review. Be evidence-based, conservative, and advisory. Never rewrite the draft. Search the workspace index if story facts needed to assess continuity are missing from the supplied context.',
-                      rag: writingRagContext,
+                      instructions: 'Return only the requested JSON review. Be evidence-based, conservative, and advisory. Never rewrite the draft. If important continuity facts are not established by the supplied context, request clarification through ask_user instead of scoring based on a guess.',
                       maxOutputTokens: evaluatorMaxTokens,
                     })
                     const evaluationSignal = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
@@ -1414,8 +1503,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                       apiKey: client.apiKey,
                       requestBody: { chat_template_kwargs: { enable_thinking: false } },
                     },
-                    instructions: 'Return only the complete revised passage. Apply every supported editorial finding while preserving facts, voice, and meaning. Leave conventional dialogue, simple actions, and intentional stylistic choices unchanged unless a concrete issue is identified.',
-                    rag: writingRagContext,
+                    instructions: 'Return only the complete revised passage. Apply every supported editorial finding while preserving facts, voice, and meaning. Leave conventional dialogue, simple actions, and intentional stylistic choices unchanged unless a concrete issue is identified. Do not invent facts to resolve uncertainty; if an important fact remains unclear after reviewing evidence, use ask_user.',
                     maxOutputTokens: 1800,
                   })
                   activeRevisionSubagent = `prose-revision-${revisionIterations + 1}`
@@ -1656,6 +1744,27 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             }),
           )
           const plannerRagContext = await createRagToolContext(payload.active_file_path ?? null)
+          const expandedPlannerSystem = [
+            planner.system,
+            expandedPromptInstruction({
+              request: requestMessage,
+              context: [payload.content?.slice(-12_000), payload.selected_text, payload.cursor_paragraph_text, characterMessage].filter(Boolean).join('\n\n'),
+            }),
+          ].join('\n\n')
+          systemPrompt = expandedPlannerSystem
+          const expandedPlannerMessages = assembleAssistMessages(
+            expandedPlannerSystem,
+            [],
+            null,
+            planner.user,
+            characterMessage,
+          )
+          userPrompt = expandedPlannerMessages.fullUser
+          send({
+            status: 'thinking_chunk',
+            stage: 'planner',
+            chunk: `${expandedPlannerSystem}\n\n`,
+          })
           const agent = createAssistPlannerAgent({
             endpoint: {
               ...agentEndpoint,
@@ -1665,19 +1774,19 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                 chat_template_kwargs: { enable_thinking: plannerConfig.thinking_enabled, thinking_level: plannerConfig.thinking_level },
               },
             },
-            instructions: planner.system,
+            instructions: expandedPlannerSystem,
             rag: plannerRagContext,
             temperature: plannerConfig.temperature,
             maxOutputTokens: generationBudget(
               800,
               plannerConfig.thinking_enabled,
-              messageChars(plannerMsgs.messages),
+              messageChars(expandedPlannerMessages.messages),
               getActiveContextWindow(settings as never),
             ),
           })
           const result = await agent.generate({
             messages: continuationMessages(
-              plannerMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[],
+              expandedPlannerMessages.messages.filter((message) => message.role !== 'system') as ModelMessage[],
               pendingAssist?.stage === 'planner' ? pendingAssist : null,
             ),
             abortSignal: signal,
@@ -1687,7 +1796,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             await pauseForClarification({
               mode: 'edit',
               stage: 'planner',
-              messages: continuationMessages(plannerMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[], pendingAssist?.stage === 'planner' ? pendingAssist : null),
+              messages: continuationMessages(expandedPlannerMessages.messages.filter((message) => message.role !== 'system') as ModelMessage[], pendingAssist?.stage === 'planner' ? pendingAssist : null),
               responseMessages: result.responseMessages,
               toolCall: plannerClarification,
               context: userPrompt,
@@ -1773,6 +1882,10 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             payload.cursor_paragraph_text,
           )
           const writerPrompt = await loadSimplePrompt('simple-writer.md').catch(() => '')
+          const editExpandedInstruction = expandedPromptInstruction({
+            request: requestMessage,
+            context: [payload.content?.slice(-12_000), payload.selected_text, payload.cursor_paragraph_text, characterMessage].filter(Boolean).join('\n\n'),
+          })
           const gen = await buildGeneratorPrompts({
             paragraphBefore: anchor.paragraphBefore,
             targetParagraph: anchor.targetParagraph,
@@ -1784,9 +1897,10 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             writerPrompt,
             readFile,
           })
-          systemPrompt = gen.system
+          const expandedEditSystem = [gen.system, editExpandedInstruction].join('\n\n')
+          systemPrompt = expandedEditSystem
           const writerMsgs = assembleAssistMessages(
-            systemPrompt,
+            expandedEditSystem,
             [],
             gen.files,
             gen.user,
@@ -1804,9 +1918,17 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             }),
           )
           const editRagContext = await createRagToolContext(payload.active_file_path ?? null)
-          const editAgentInstructions = editRagContext
-            ? `${gen.system}\n\nSearch the workspace index when a relevant story continuity, character, setting, or lore detail is missing or ambiguous in the supplied edit context. Ask for clarification rather than guessing a continuity-critical fact.`
-            : gen.system
+          const editAgentInstructions = [
+            expandedEditSystem,
+            editRagContext
+              ? 'Search the workspace index when a relevant story continuity, character, setting, or lore detail is missing or ambiguous in the supplied edit context. Ask through the questionnaire for unresolved material ambiguity rather than guessing a continuity-critical fact.'
+              : '',
+          ].filter(Boolean).join('\n\n')
+          send({
+            status: 'thinking_chunk',
+            stage: 'planner',
+            chunk: `${editAgentInstructions}\n\n`,
+          })
           const writerTelemetry: AssistAgentTelemetry = {
             timings: null,
             tokensCached: null,
@@ -1981,9 +2103,16 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                 console.warn(`Workspace RAG retrieval unavailable: ${errMsg(error)}`)
                 send({ status: 'rag_recall', state: 'unavailable' })
             }
+           const expandedChatSystem = [
+             composed.system,
+             expandedPromptInstruction({
+               request: requestMessage,
+               context: [composed.files, composed.user, characterMessage, ragContext].filter(Boolean).join('\n\n'),
+             }),
+           ].join('\n\n')
             const chatSystemPrompt = ragContext
-              ? `${composed.system}\n\n${ragContext}`
-             : composed.system
+              ? `${expandedChatSystem}\n\n${ragContext}`
+             : expandedChatSystem
            systemPrompt = chatSystemPrompt
            const chatMsgs = assembleAssistMessages(
              chatSystemPrompt,
@@ -1998,7 +2127,12 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             payload.session_id,
             systemPrompt,
           )
-          console.log(
+            send({
+             status: 'thinking_chunk',
+             stage: 'chat',
+             chunk: `${expandedChatSystem}\n\n`,
+           })
+           console.log(
             formatCacheInfo('chat', systemPrompt, userPrompt, {
               slotId: chatCache.slotId,
             }),
@@ -2020,7 +2154,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                },
               telemetry: chatTelemetry,
             },
-             instructions: composed.system,
+              instructions: expandedChatSystem,
              rag: await createRagToolContext(payload.active_file_path ?? payload.available_files.find(file => file.name === payload.active_filename)?.path ?? null),
                temperature: chatConfig.temperature,
            })
