@@ -1,7 +1,7 @@
 # Workspace Index
 
-Workspace indexing is optional and disabled until `MARGIN_RAG_ENABLED` is true
-and an embedding model is configured for the active endpoint. Open
+Workspace indexing is available when an embedding model is configured for the
+active endpoint. Set `MARGIN_RAG_ENABLED=false` to disable it. Open
 **Workspace Settings** from the gear button beside the workspace switcher to
 search indexed material, inspect document types, and sync the active workspace.
 
@@ -77,8 +77,10 @@ Indexing sends eligible workspace file text and search queries to the configured
 embedding provider. Configure the embedding model under global **Settings →
 Endpoints**. Optional `MARGIN_RAG_ENABLED`, `MARGIN_RAG_DB_PATH`,
 `MARGIN_RAG_TOP_K`, `MARGIN_RAG_MIN_SCORE`, and `MARGIN_RAG_MAX_PROMPT_CHARS`
-variables control the workspace index. The endpoint URL, key, and embedding model
-come from the active endpoint; extracted-memory settings were removed. API
+variables control the workspace index; `MARGIN_RAG_ENABLED` defaults to enabled
+when an embedding model is configured and can be set to `false` to disable
+indexing and search. The endpoint URL, key, and embedding model come from the
+active endpoint; extracted-memory settings were removed. API
 responses do not include provider credentials, vectors, or the
 database path. The index is workspace-scoped using the active request's
 workspace context.

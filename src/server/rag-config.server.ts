@@ -39,6 +39,7 @@ export function ragConfig(
   source: Record<string, string | undefined> = process.env,
   settings?: RagSettings | null,
 ): RagConfig {
+  const retrievalDisabled = ['false', '0', 'no'].includes((source.MARGIN_RAG_ENABLED ?? '').toLowerCase())
   const activeEndpoint = settings?.active_endpoint
     ? settings.endpoints?.[settings.active_endpoint]
     : undefined
@@ -47,7 +48,7 @@ export function ragConfig(
   const embeddingApiKey = activeEndpoint?.api_key?.trim() || undefined
 
   return {
-    enabled: ['true', '1', 'yes'].includes((source.MARGIN_RAG_ENABLED ?? '').toLowerCase())
+    enabled: !retrievalDisabled
       && Boolean(embeddingUrl && embeddingModel),
     databasePath: env('MARGIN_RAG_DB_PATH', source),
     embeddingUrl,

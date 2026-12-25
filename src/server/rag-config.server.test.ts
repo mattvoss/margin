@@ -2,19 +2,21 @@ import { describe, expect, it, vi } from 'vitest'
 import { createRagEmbedder, ragConfig } from './rag-config.server'
 
 describe('RAG configuration', () => {
-  it('is disabled unless explicitly enabled and an endpoint embedding model exists', () => {
+  it('enables workspace retrieval when the active endpoint has an embedding model', () => {
     const settings = {
       active_endpoint: 'local',
       endpoints: { local: { url: 'http://embed.test/v1', embedding_model: 'embed-model' } },
     }
 
-    expect(ragConfig({}, settings)).toMatchObject({ enabled: false, minimumScore: 0.45, maxPromptChars: 6000 })
+    expect(ragConfig({}, settings)).toMatchObject({ enabled: true, minimumScore: 0.45, maxPromptChars: 6000 })
     expect(ragConfig({ MARGIN_RAG_ENABLED: 'true' }, settings)).toMatchObject({
       enabled: true,
       embeddingUrl: 'http://embed.test/v1',
       embeddingModel: 'embed-model',
     })
-    expect(ragConfig({ MARGIN_RAG_ENABLED: 'true' }, {
+    expect(ragConfig({ MARGIN_RAG_ENABLED: 'false' }, settings).enabled).toBe(false)
+    expect(ragConfig({ MARGIN_RAG_ENABLED: '0' }, settings).enabled).toBe(false)
+    expect(ragConfig({}, {
       ...settings,
       endpoints: { local: { url: 'http://embed.test/v1' } },
     }).enabled).toBe(false)

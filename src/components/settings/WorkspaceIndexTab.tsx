@@ -7,6 +7,7 @@ import { confirmDialog } from '../../stores/dialogStore'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { memorySearchState, memorySearchStatusMessage, type MemorySearchState } from './workspaceMemorySearch'
 
 type RagDocument = {
   filePath: string
@@ -82,6 +83,8 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('')
   const [searchProfile, setSearchProfile] = useState<SearchProfile>('general')
   const [searchResults, setSearchResults] = useState<RagSearchResult[]>([])
+  const [searchState, setSearchState] = useState<MemorySearchState>('idle')
+  const [searching, setSearching] = useState(false)
   const [expandedFile, setExpandedFile] = useState<string | null>(null)
   const [chunksByFile, setChunksByFile] = useState<Record<string, RagChunk[]>>({})
   const [chunksLoading, setChunksLoading] = useState<string | null>(null)
@@ -190,9 +193,11 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
-    const search = async () => {
+  const search = async () => {
     setError(null)
     setSearchResults([])
+    setSearchState('idle')
+    setSearching(true)
     setActiveSection('memories')
     try {
       const state = useEditorStore.getState()
@@ -201,11 +206,21 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
       body: JSON.stringify({ query, currentChapterPath: state.currentFilePath, profile: searchProfile }),
       })
       if (!response.ok) throw new Error('Index search failed.')
-      const result = await response.json() as { results?: typeof searchResults }
+      const result = await response.json() as { available?: boolean; results?: typeof searchResults }
       if (useSettingsStore.getState().selectedWorkspaceDir() !== (workspaceKey === 'sample' ? null : workspaceKey)) return
+
+      const nextSearchState = memorySearchState(result.available)
+      setSearchState(nextSearchState)
+
+      if (nextSearchState === 'unavailable') {
+        return
+      }
+
       setSearchResults(result.results ?? [])
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Index search failed.')
+    } finally {
+      setSearching(false)
     }
   }
 
@@ -250,13 +265,14 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
                       <option value="drafting">Drafting</option>
                       <option value="lore">Lore</option>
                     </select>
-                    <Button onClick={() => void search()}><Search size={14} /> Search</Button>
+                    <Button onClick={() => void search()} disabled={searching}><Search size={14} />{searching ? 'Searching…' : 'Search'}</Button>
                   </div>
                   {searchResults.map((result, index) => <article key={`${result.filePath}-${index}`} className="rounded-lg border border-[var(--border-subtle)] p-3">
                     <p className="text-[11px] text-[var(--text-muted)]">{result.chunkType} · {result.entityName}{result.chapterNum ? ` · Chapter ${result.chapterNum}` : ''}{result.sceneNum ? ` · Scene ${result.sceneNum}` : ''}{result.sectionHeader ? ` · ${result.sectionHeader}` : ''} · {result.filePath}</p>
                     <p className="mt-2 text-[12px] whitespace-pre-wrap break-words">{result.text}</p>
                   </article>)}
-                  {!searchResults.length && <p role="status" className="text-[12px] text-[var(--text-muted)]">{documents.length ? 'Search the index to see relevant workspace excerpts.' : 'No indexed files yet. Run Sync to build the workspace index.'}</p>}
+                  {searching && <p role="status" className="text-[12px] text-[var(--text-muted)]">Searching workspace…</p>}
+                  {!searching && !searchResults.length && <p role="status" className="text-[12px] text-[var(--text-muted)]">{memorySearchStatusMessage(searchState, searchResults.length, documents.length)}</p>}
                 </section>}
                 {activeSection === 'index' && <section className="flex flex-col gap-4">
                   <div className="rounded-lg border border-[var(--border-subtle)] p-4">
