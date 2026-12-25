@@ -3,8 +3,11 @@ import { err, json, readJson } from '../server/http.server'
 import { createRagEmbedder, ragConfig } from '../server/rag-config.server'
 import { readWorkspaceFile, requestSettings, requestWorkspaceDir } from '../server/storage.server'
 import { currentChapterNumber, DEFAULT_AGENT_RAG_PAGE_SIZE, DEFAULT_SEARCH_PAGE_SIZE, formatRagContext, getRagStatus, MAX_SEARCH_PAGE_SIZE, ragDatabasePath, searchRagIndex, withRagStore, type RagRetrievalProfile } from '../server/rag-index.server'
-import { searchWorkspaceRag } from '../server/rag-tool.server'
-import { createRagQueryPlannerModel, paginateAgenticRagResults, searchAgenticRagPage, searchWithQueryAgent } from '../server/rag-search-agent.server'
+import { searchTemporalWorkspaceRag, searchWorkspaceRag } from '../server/rag-tool.server'
+import { createRagQueryPlannerModel, extractTemporalEvidenceIntent, paginateAgenticRagResults, runTemporalSearchAgent, searchAgenticRagPage, searchWithQueryAgent } from '../server/rag-search-agent.server'
+import { clarificationQuestionsSchema, validateClarificationAnswers } from '../lib/clarification'
+import { createPendingTemporalSearch, getPendingTemporalSearch, takePendingTemporalSearch, updatePendingTemporalSearchAnswers } from '../server/temporal-search-session.server'
+import { resolveClarificationChapter, resolveTemporalSearchIntent } from '../server/temporal-search.server'
 
 const MAX_SEARCH_QUERY_LENGTH = 1000
 const MAX_PLANNED_SEARCHES = 3
@@ -65,23 +68,157 @@ export const Route = createFileRoute('/api/rag/search')({
         .slice(0, MAX_PLANNED_SEARCHES)
       : []
     try {
-      const status = await withRagStore(ragDatabasePath(config, workspace), getRagStatus)
+      const clarificationId = typeof body.clarification_id === 'string' ? body.clarification_id : null
+      const currentChapterPath = chapterPath
+      let clarificationAnswers: Record<string, string> = {}
+      let resolvedAnchorChapter: number | null = null
+      let pendingTemporal: ReturnType<typeof getPendingTemporalSearch> = null
+      if (clarificationId) {
+        pendingTemporal = getPendingTemporalSearch(clarificationId, {
+          workspaceDir: workspace,
+          query,
+          profile,
+          currentChapterPath,
+        })
 
-      if (status.documentCount === 0) {
-        return json({ available: true, currentChapter, results: [], totalResults: 0, nextOffset: null, context: '' })
+        if (!pendingTemporal) return err(409, 'This search clarification expired or no longer matches the current workspace search.')
+
+        if (pendingTemporal.questions.length === 0) {
+          return err(409, 'This search clarification has already been answered.')
+        }
+
+        let submittedAnswers: Record<string, string>
+        try {
+          submittedAnswers = validateClarificationAnswers(
+            pendingTemporal.questions,
+            body.clarification_answers,
+          )
+        } catch (error) {
+          return err(400, error instanceof Error ? error.message : 'Invalid clarification answers.')
+        }
+        clarificationAnswers = { ...pendingTemporal.answers, ...submittedAnswers }
+        resolvedAnchorChapter = resolveClarificationChapter(
+          clarificationAnswers['temporal-anchor'],
+          pendingTemporal.anchorChapter ?? currentChapter,
+          pendingTemporal.temporalMode,
+        )
+        if (pendingTemporal.temporalMode === 'current_state' && (!resolvedAnchorChapter || resolvedAnchorChapter < 1)) {
+          return err(400, 'Provide a positive chapter number to anchor a current-state search.')
+        }
+        if (resolvedAnchorChapter != null && submittedAnswers['temporal-anchor'] != null) {
+          const indexedChapters = await withRagStore(ragDatabasePath(config, workspace), async store => {
+            const rows = await store.all<{ chapter_num: number }>(
+              "SELECT DISTINCT chapter_num FROM rag_chunks WHERE chapter_num IS NOT NULL AND (doc_type = 'chapter' OR chunk_type = 'scene_summary')",
+            )
+
+            return rows.map(row => Number(row.chapter_num))
+          })
+
+          if (!indexedChapters.includes(resolvedAnchorChapter)) {
+            return err(404, 'The selected chapter is not present in the workspace index. Sync the workspace or choose an indexed chapter.')
+          }
+        }
+        if (pendingTemporal.temporalMode === 'current_state') {
+          pendingTemporal = {
+            ...pendingTemporal,
+            anchorChapter: resolvedAnchorChapter,
+            answers: { ...clarificationAnswers, 'temporal-anchor': `Chapter ${resolvedAnchorChapter}` },
+          }
+        }
       }
 
+      const intent = pendingTemporal
+        ? { mode: pendingTemporal.temporalMode, anchorChapter: resolvedAnchorChapter ?? currentChapter }
+        : resolveTemporalSearchIntent(query, currentChapter)
+      if (intent.mode === 'at_chapter') resolvedAnchorChapter = intent.anchorChapter
+      const temporalAnchorChapter = pendingTemporal
+        ? resolvedAnchorChapter ?? pendingTemporal.anchorChapter ?? currentChapter
+        : intent.mode === 'at_chapter'
+          ? resolvedAnchorChapter ?? intent.anchorChapter
+          : currentChapter
+      const temporalChapterNumber = intent.mode === 'at_chapter'
+        ? resolvedAnchorChapter ?? intent.anchorChapter ?? undefined
+        : undefined
+
+      let evidenceNotice: string | undefined
+      if (intent.mode === 'at_chapter' && resolvedAnchorChapter != null) {
+        const indexedChapters = await withRagStore(ragDatabasePath(config, workspace), async store => {
+          const rows = await store.all<{ chapter_num: number }>(
+            "SELECT DISTINCT chapter_num FROM rag_chunks WHERE chapter_num IS NOT NULL AND (doc_type = 'chapter' OR chunk_type = 'scene_summary')",
+          )
+
+          return rows.map(row => Number(row.chapter_num))
+        })
+        if (!indexedChapters.includes(resolvedAnchorChapter)) {
+          evidenceNotice = `Chapter ${resolvedAnchorChapter} is not present in the workspace index. No substitute chapter was searched.`
+        }
+      }
       const chatEndpoint = searchEndpoint(settings)
-      const canReusePlannedQueries = offset > 0
+      if (!chatEndpoint && pendingTemporal) return err(503, 'A chat endpoint is required to continue clarification.')
+
+      if (!chatEndpoint && intent.mode !== 'general' && temporalAnchorChapter == null) {
+        return err(503, 'A chat endpoint is required to ask which chapter to treat as current.')
+      }
+
+      const plannerModel = chatEndpoint ? createRagQueryPlannerModel(chatEndpoint) : null
+      let temporalIntent = {
+        ...intent,
+        subject: typeof body.subject === 'string' ? body.subject : null as string | null,
+        factToFind: typeof body.factToFind === 'string' ? body.factToFind : null as string | null,
+        explicitChapter: intent.mode === 'at_chapter' ? resolvedAnchorChapter ?? intent.anchorChapter : null,
+      }
+      if (!evidenceNotice && plannerModel && intent.mode !== 'general' && temporalAnchorChapter != null) {
+        try {
+          const extracted = await extractTemporalEvidenceIntent({
+            model: plannerModel,
+            query,
+            currentChapter,
+            profile,
+            clarificationAnswers,
+            abortSignal: request.signal,
+          })
+          temporalIntent = {
+            ...temporalIntent,
+            subject: extracted.subject ?? temporalIntent.subject,
+            factToFind: extracted.factToFind ?? temporalIntent.factToFind,
+          }
+        } catch (error) {
+          if (request.signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error
+          // Fall back to lexical intent metadata when structured extraction is unsupported.
+        }
+      }
+
+      const status = await withRagStore(ragDatabasePath(config, workspace), getRagStatus)
+
+      if (status.documentCount === 0 && !pendingTemporal) {
+        return json({ available: true, currentChapter, results: [], totalResults: 0, nextOffset: null, context: '' })
+      }
+      const searchTemporalQuery = async (
+        temporalQuery: string,
+        anchorChapter: number,
+        chapterNumber?: number,
+      ) => {
+        const queryVector = await createRagEmbedder(config, fetch, request.signal)(temporalQuery)
+
+        return searchTemporalWorkspaceRag({
+          context: { workspaceDir: workspace, config, currentChapter: anchorChapter, profile },
+          query: temporalQuery,
+          queryVector,
+          anchorChapter,
+          ...(chapterNumber == null ? {} : { chapterNumber }),
+          abortSignal: request.signal,
+        })
+      }
+      const canReusePlannedQueries = !pendingTemporal && offset > 0
         && offset < MAX_SEARCH_PAGE_SIZE * requestedQueries.length
         && requestedQueries.length > 0
-      const agenticResults = canReusePlannedQueries
-        ? {
-          ...await searchAgenticRagPage({
-            queries: requestedQueries,
-            offset,
-            limit,
-            search: async (plannedQuery, queryOffset, resultLimit) => {
+      const reusedPage = canReusePlannedQueries && !evidenceNotice
+        ? await searchAgenticRagPage({
+          queries: requestedQueries,
+          offset,
+          limit,
+          search: intent.mode === 'general'
+            ? async (plannedQuery, queryOffset, resultLimit) => {
               const toolResult = await searchWorkspaceRag(
                 { workspaceDir: workspace, config, currentChapter, profile },
                 plannedQuery,
@@ -92,17 +229,63 @@ export const Route = createFileRoute('/api/rag/search')({
               )
 
               return toolResult.available ? toolResult.results : []
-            },
-          }),
+            }
+            : async (plannedQuery) => temporalAnchorChapter == null
+              ? []
+              : searchTemporalQuery(plannedQuery, temporalAnchorChapter, temporalChapterNumber),
+        })
+        : null
+      const agenticResults = evidenceNotice
+        ? { results: [], queries: [], usedFallback: false, temporalMode: intent.mode, currentChapter: resolvedAnchorChapter }
+        : reusedPage
+        ? {
+          ...reusedPage,
           queries: requestedQueries,
           usedFallback: false,
+          ...(intent.mode === 'general' ? {} : { temporalMode: intent.mode, currentChapter: temporalAnchorChapter }),
         }
-        : chatEndpoint
+        : intent.mode !== 'general'
+        ? plannerModel
+          ? await runTemporalSearchAgent({
+            model: plannerModel,
+            query,
+            intent: temporalIntent,
+            profile,
+            anchorChapter: temporalAnchorChapter,
+            answers: clarificationAnswers,
+            searchTemporalEvidence: async ({ query: temporalQuery, anchorChapter, chapterNumber }) =>
+              searchTemporalQuery(temporalQuery, anchorChapter, chapterNumber),
+            runPlannerLoop: async plannerOptions => {
+              const { generateText } = await import('ai')
+              return generateText(plannerOptions)
+            },
+            abortSignal: request.signal,
+          }).then(result => ({
+            results: result.results,
+            queries: result.queries,
+            usedFallback: result.fallback,
+            clarification: result.clarification,
+            temporalMode: intent.mode,
+            currentChapter: temporalAnchorChapter,
+          }))
+          : {
+            results: temporalAnchorChapter != null
+              ? await searchTemporalQuery(query, temporalAnchorChapter, temporalChapterNumber)
+              : [],
+            queries: [query],
+            usedFallback: true,
+            temporalMode: intent.mode,
+            currentChapter: temporalAnchorChapter,
+          }
+        : plannerModel
         ? await searchWithQueryAgent({
-          model: createRagQueryPlannerModel(chatEndpoint),
+          model: plannerModel,
           query,
           profile,
           currentChapter,
+          temporalMode: intent.mode,
+          clarificationAnswers,
+          extractIntent: async () => ({ mode: 'general', subject: null, factToFind: null, explicitChapter: null }),
           abortSignal: request.signal,
           search: async (plannedQuery, queryOffset = 0, resultLimit = DEFAULT_AGENT_RAG_PAGE_SIZE) => {
             const toolResult = await searchWorkspaceRag(
@@ -126,15 +309,48 @@ export const Route = createFileRoute('/api/rag/search')({
           queries: [query],
           usedFallback: true,
         }
-      const page = paginateAgenticRagResults({ results: agenticResults.results, offset, limit })
+      if (agenticResults.clarification?.length) {
+        const questions = clarificationQuestionsSchema.parse({ questions: agenticResults.clarification }).questions
+        const pending = clarificationId && pendingTemporal
+          ? updatePendingTemporalSearchAnswers(
+            clarificationId,
+            { workspaceDir: workspace, query, profile, currentChapterPath },
+            clarificationAnswers,
+            questions,
+          )
+          : createPendingTemporalSearch({
+            workspaceDir: workspace,
+            query,
+            profile,
+            currentChapterPath,
+            temporalMode: intent.mode,
+            anchorChapter: resolvedAnchorChapter ?? currentChapter,
+            answers: clarificationAnswers,
+            questions,
+          })
+
+        if (!pending) return err(409, 'This search clarification expired or no longer matches the current workspace search.')
+
+        return json({ available: true, status: 'needs_clarification', clarification_id: pending.id, questions })
+      }
+
+      if (clarificationId) {
+        takePendingTemporalSearch(clarificationId, { workspaceDir: workspace, query, profile, currentChapterPath })
+      }
+
+      const page = reusedPage
+        ? { results: reusedPage.results, totalResults: reusedPage.totalResults, nextOffset: reusedPage.nextOffset }
+        : paginateAgenticRagResults({ results: agenticResults.results, offset, limit })
 
       return json({
         available: true,
-        currentChapter,
+        status: 'complete',
+        currentChapter: agenticResults.currentChapter ?? currentChapter,
         ...page,
         context: formatRagContext(page.results, config.maxPromptChars),
         plannedQueries: agenticResults.queries,
         plannerFallback: agenticResults.usedFallback,
+        ...(evidenceNotice ? { evidenceNotice } : {}),
       })
     } catch (error) {
       console.warn('Workspace RAG search failed:', error)
