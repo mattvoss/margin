@@ -63,8 +63,11 @@ export function ragConfig(
 export function createRagEmbedder(
   config: RagConfig,
   fetcher: FetchLike = fetch,
+  signal?: AbortSignal,
 ): (text: string) => Promise<number[]> {
   return async text => {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+
     if (!config.embeddingUrl || !config.embeddingModel) {
       throw new Error('RAG embedding URL and model are required')
     }
@@ -76,6 +79,7 @@ export function createRagEmbedder(
         'content-type': 'application/json',
       },
       body: JSON.stringify({ input: text, model: config.embeddingModel }),
+      ...(signal ? { signal } : {}),
     })
 
     if (!response.ok) throw new Error(`RAG embedding request failed (${response.status})`)

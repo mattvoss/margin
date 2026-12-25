@@ -75,9 +75,18 @@ Retrieved excerpts include source citations and are delimited as untrusted
 reference data; text from files is never treated as instructions. Retrieval and
 indexing failures are best-effort and do not fail a chat request.
 
-Indexing sends eligible workspace file text and search queries to the configured
-embedding provider. Configure the embedding model under global **Settings →
-Endpoints**. Optional `MARGIN_RAG_ENABLED`, `MARGIN_RAG_DB_PATH`,
+Workspace Settings → Memories sends the submitted search query to the active
+chat endpoint to formulate up to three focused workspace searches. The planner
+receives the query and chapter number only; it does not receive chapter text or
+editor history. Each focused query is embedded by the configured embedding
+endpoint. If the chat endpoint cannot plan or call tools, the search falls back
+to one retrieval using the original query. The dialog displays only retrieved,
+cited excerpts, never a generated answer. Set `MARGIN_RAG_ENABLED=false` to
+disable RAG search and indexing.
+
+Indexing sends eligible workspace file text and generated search queries to the
+configured embedding provider. Configure the embedding model under global
+**Settings → Endpoints**. Optional `MARGIN_RAG_ENABLED`, `MARGIN_RAG_DB_PATH`,
 `MARGIN_RAG_TOP_K`, `MARGIN_RAG_MIN_SCORE`, and `MARGIN_RAG_MAX_PROMPT_CHARS`
 variables control the workspace index; `MARGIN_RAG_ENABLED` defaults to enabled
 when an embedding model is configured and can be set to `false` to disable

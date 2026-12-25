@@ -273,6 +273,42 @@ describe('RAG hybrid retrieval', () => {
     expect(results).toEqual([])
   })
 
+  it('embeds a complete sentence query and ranks excerpts by semantic relevance', async () => {
+    const query = 'Where did Elena hide the brass key after escaping Ironhold?'
+    const rows = [
+      {
+        chunk_id: 'relevant', file_path: 'chapters/chapter-2.md', doc_type: 'chapter', chunk_type: 'prose',
+        entity_name: 'Ironhold Escape', chapter_num: 2, scene_num: 1, scene_id: 'relevant-scene',
+        section_header: 'The escape', text: 'Elena tucked the brass key beneath a loose stone in the outer wall.',
+        embedding: [0.8, 0.6],
+      },
+      {
+        chunk_id: 'unrelated', file_path: 'chapters/chapter-3.md', doc_type: 'chapter', chunk_type: 'prose',
+        entity_name: 'Market', chapter_num: 3, scene_num: 1, scene_id: 'unrelated-scene',
+        section_header: 'Market day', text: 'The market stalls opened before sunrise.',
+        embedding: [0.6, -0.8],
+      },
+    ]
+    const store = {
+      all: async () => rows,
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+
+    const results = await searchRagIndex({
+      store: store as unknown as RagStore,
+      query,
+      embed: async text => {
+        expect(text).toBe(query)
+        return [0.8, 0.6]
+      },
+      model: 'test-model',
+      currentChapter: null,
+    })
+
+    expect(results.map(result => result.sceneId)).toEqual(['relevant-scene'])
+  })
+
   it('keeps lore and story in separate result lanes without excluding future chapters', async () => {
     const rows = [
       { file_path: 'characters/elena.md', doc_type: 'character', entity_name: 'Elena', chapter_num: null, section_header: 'History', text: 'Elena escaped Ironhold', embedding: [1, 0] },
