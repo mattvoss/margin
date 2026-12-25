@@ -192,7 +192,8 @@ describe('SimpleAssist agents', () => {
       inputSchema?: { safeParse: (value: unknown) => { success: boolean } }
     }
     expect(memorySchema.inputSchema?.safeParse({ query: 'a' }).success).toBe(true)
-    expect(memorySchema.inputSchema?.safeParse({ query: 'a', limit: 9 }).success).toBe(false)
+    expect(memorySchema.inputSchema?.safeParse({ query: 'a', limit: 50, offset: 0 }).success).toBe(true)
+    expect(memorySchema.inputSchema?.safeParse({ query: 'a', limit: 51 }).success).toBe(false)
 
     const clarificationSchema = clarificationWithMemory.tools?.ask_user as unknown as {
       inputSchema?: { safeParse: (value: unknown) => { success: boolean } }

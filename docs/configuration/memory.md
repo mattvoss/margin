@@ -51,23 +51,25 @@ failed file is reported and its previous index is retained. Use **Sync
 workspace** in the Workspace Settings → Sync section to run it; this does not
 edit source files.
 
-Chapter retrieval cutoffs are derived from chapter metadata or chapter numbers
-in filenames and the active chapter file. If no active chapter can be
-identified, retrieval does not apply a timeline cutoff.
+Chapter proximity is a scoring signal for prose and scene summaries, not a
+hard cutoff: earlier and future chapter matches remain discoverable when they
+pass the minimum relevance threshold. Explicit historical wording suppresses
+the earlier-chapter distance penalty. Future-relative results are flagged in
+citations so callers can avoid unintended spoilers.
 
 ## Retrieval and privacy
 
 Retrieval combines cosine similarity with DuckDB FTS BM25 scores and a bounded
-exact-term boost, with a configured minimum relevance score. It uses separate
-canonical-knowledge and story lanes. Lore searches prefer canonical lore,
-character sheets, and summaries, falling back to prose only when canonical
-results do not pass the score threshold. Continuity searches use both canonical
-knowledge and prose; drafting searches prose and canonical references, then
-hydrates up to three matched parent scenes within the prompt budget. Workspace
-search provides General, Continuity, Drafting, and Lore profiles. An identified
-active chapter filters later prose and summaries; an unknown chapter applies no
-timeline cutoff. Explicit character, location, and timeline metadata filters
-only exclude records when those records have known metadata.
+exact-term boost, then adjusts scores for profile, chapter proximity, and
+available character/location/timeline metadata. Every result above the
+configured minimum relevance score is returned in score order. Search APIs and
+the agent search tool return bounded, diversified pages with total-result and
+next-offset metadata; agents use a separate prompt-character budget. Score
+breakdowns include base, vector, keyword, exact-match, profile, context, and
+proximity contributions. The Workspace Settings search provides a Load more
+action. Agent searches default to eight results per page and can request more
+when needed. Drafting hydrates only the top three parent scenes within its
+prompt budget.
 
 Retrieved excerpts include source citations and are delimited as untrusted
 reference data; text from files is never treated as instructions. Retrieval and

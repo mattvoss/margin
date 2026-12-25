@@ -82,7 +82,7 @@ import {
 import { splitThinkingTags, ThinkingTagFilter } from './thinking-filter.server'
 import { tool, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
-import { formatRagContext, formatRagScenes, currentChapterNumber, ragDatabasePath, searchAndHydrateRagScenes, searchRagIndex, withRagStore } from './rag-index.server'
+import { formatRagContext, formatRagScenes, currentChapterNumber, paginateRagResults, ragDatabasePath, searchAndHydrateRagScenes, searchRagIndex, withRagStore } from './rag-index.server'
 import { createRagEmbedder, ragConfig } from './rag-config.server'
 import { scheduleCurrentStateReview } from './current-state-review.server'
 import { WRITING_PIPELINE_STAGES, runWritingPipeline } from './writing-pipeline.server'
@@ -437,18 +437,16 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               (message) => message.role !== 'system',
             ) as ModelMessage[],
             abortSignal: input.signal,
-            onStepFinish: async ({ toolCalls, responseMessages }) => {
-              const questionCall = toolCalls.find(call => call.toolName === 'ask_user')
-              if (!questionCall) return
-
-              await pauseWriteForClarification({
-                messages: input.messages as unknown as ModelMessage[],
-                responseMessages,
-                toolCall: { toolCallId: questionCall.toolCallId, input: questionCall.input },
-                context: userPrompt,
-              })
-            },
           })
+          const clarificationCall = result.steps.flatMap(step => step.toolCalls).find(call => call.toolName === 'ask_user')
+          if (clarificationCall) {
+            await pauseWriteForClarification({
+              messages: input.messages as unknown as ModelMessage[],
+              responseMessages: result.responseMessages,
+              toolCall: { toolCallId: clarificationCall.toolCallId, input: clarificationCall.input },
+              context: userPrompt,
+            })
+          }
           const filtered = splitThinkingTags(
             result.text,
             input.client.isThinking,
@@ -1318,19 +1316,18 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               const result = await agent.stream({
                 messages: [{ role: 'user', content: prompt }],
                 abortSignal: signal,
-                onStepFinish: async ({ toolCalls, responseMessages }) => {
-                  const questionCall = toolCalls.find(call => call.toolName === 'ask_user')
-                  if (!questionCall) return
-
-                  await pauseWriteForClarification({
-                    messages: [{ role: 'user', content: prompt }],
-                    responseMessages,
-                    toolCall: { toolCallId: questionCall.toolCallId, input: questionCall.input },
-                    context: `${expandedWriteInstruction}\n\n${context}`,
-                  })
-                },
                 ...(requestsLogprobs ? { providerOptions: logprobProviderOptions(client.providerName) } : {}),
               })
+              const resultSteps = await result.steps
+              const clarificationCall = resultSteps.flatMap(step => step.toolCalls).find(call => call.toolName === 'ask_user')
+              if (clarificationCall) {
+                await pauseWriteForClarification({
+                  messages: [{ role: 'user', content: prompt }],
+                  responseMessages: result.responseMessages,
+                  toolCall: { toolCallId: clarificationCall.toolCallId, input: clarificationCall.input },
+                  context: `${expandedWriteInstruction}\n\n${context}`,
+                })
+              }
               const thinkingFilter = new ThinkingTagFilter(
                 stageConfig.thinking_enabled,
                 client.customOpeningTags,
@@ -2085,7 +2082,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                 const chapterPath = payload.active_file_path ?? payload.available_files.find(file => file.name === payload.active_filename)?.path ?? null
                 const chapterContent = chapterPath ? await readWorkspaceFile(chapterPath, ws).catch(() => null) : null
                 const chapter = currentChapterNumber(chapterPath, chapterContent)
-                const results = chatRagConfig.enabled && chatRagConfig.embeddingModel
+                const candidates = chatRagConfig.enabled && chatRagConfig.embeddingModel
                   ? await withRagStore(ragDatabasePath(chatRagConfig, ws), store => searchRagIndex({
                     store,
                     query: requestMessage,
@@ -2093,12 +2090,12 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                     model: chatRagConfig.embeddingModel!,
                     currentChapter: chapter,
                     profile: 'continuity',
-                    minimumScore: chatRagConfig.minimumScore,
+                    scoring: { minimumScore: chatRagConfig.minimumScore },
                   }))
                   : []
-                const relevant = results.filter(result => result.score >= chatRagConfig.minimumScore)
-                ragContext = formatRagContext(relevant, chatRagConfig.maxPromptChars)
-                send({ status: 'rag_recall', state: ragContext ? 'used' : 'none', count: relevant.length })
+                const page = paginateRagResults(candidates, { limit: 8 })
+                ragContext = formatRagContext(page.results, chatRagConfig.maxPromptChars)
+                send({ status: 'rag_recall', state: ragContext ? 'used' : 'none', count: page.results.length })
               } catch (error) {
                 console.warn(`Workspace RAG retrieval unavailable: ${errMsg(error)}`)
                 send({ status: 'rag_recall', state: 'unavailable' })

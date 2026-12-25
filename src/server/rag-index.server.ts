@@ -15,6 +15,19 @@ const MAX_CONTEXTUAL_OVERLAP_WORDS = 15
 const VECTOR_SCORE_WEIGHT = 0.6
 const BM25_SCORE_WEIGHT = 0.4
 const DEFAULT_RAG_MINIMUM_SCORE = 0.45
+const EXACT_MATCH_BOOST_WEIGHT = 0.12
+const PAST_CHAPTER_PENALTY = 0.015
+const FUTURE_CHAPTER_PENALTY = 0.005
+const MAX_CONTEXT_MISMATCH_PENALTY = 0.1
+const LORE_PROFILE_BOOST = 0.06
+const LORE_PROFILE_PENALTY = 0.03
+const STORY_PROFILE_BOOST = 0.04
+const SUMMARY_PROFILE_BOOST = 0.02
+const MAX_PAST_PROXIMITY_PENALTY = 0.15
+const MAX_FUTURE_PROXIMITY_PENALTY = 0.25
+const PAST_DISTANCE_SCORE_SCALE = 4
+const FUTURE_DISTANCE_SCORE_SCALE = 4
+const MAX_HYDRATED_SCENES = 3
 const RAG_INDEX_VERSION = '2'
 
 export interface ParsedChunk {
@@ -100,6 +113,35 @@ export interface RagSearchResult {
   sectionHeader: string | null
   text: string
   score: number
+  relevance: {
+    baseScore: number
+    vectorScore: number
+    keywordScore: number
+    exactMatchBoost: number
+    contextAdjustment: number
+    profileAdjustment: number
+    proximityAdjustment: number
+    chapterDistance: number | null
+    historicalIntent: boolean
+    futureRelative: boolean
+  }
+}
+
+export interface RagSearchPage {
+  results: RagSearchResult[]
+  totalResults: number
+  nextOffset: number | null
+}
+
+export const DEFAULT_AGENT_RAG_PAGE_SIZE = 8
+export const DEFAULT_SEARCH_PAGE_SIZE = 20
+export const MAX_SEARCH_PAGE_SIZE = 50
+
+export interface RagSearchScoreOptions {
+  minimumScore?: number
+  presentCharacters?: string[]
+  location?: string | null
+  timelineMarker?: string | null
 }
 
 export interface RagSceneResult extends Omit<ParsedScene, 'sceneId'> {
@@ -340,6 +382,159 @@ function hash(value: string): string { return createHash('sha256').update(value)
 function escapedTermPattern(term: string): RegExp {
   const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, 'u')
+}
+
+const HISTORICAL_QUERY_PATTERN = /\b(when did|what happened|before|previously|earlier|historical|history|first met|first encounter|used to|back then|in the past|past event|years ago|last time)\b/i
+
+function hasHistoricalIntent(query: string): boolean {
+  const historicalPhrase = HISTORICAL_QUERY_PATTERN.test(query)
+  const explicitEventReference = /\b(when|where|how|why)\b.{0,40}\b(the|that|their|his|her|first|old|earlier)\b/i.test(query)
+
+  return historicalPhrase || explicitEventReference
+}
+
+function profileScoreAdjustment(chunkType: ChunkType, docType: DocumentType, profile: RagRetrievalProfile): number {
+  const isCanonical = chunkType === 'lore' || chunkType === 'character_sheet' || chunkType === 'scene_summary'
+    || docType === 'character' || docType === 'world'
+
+  if (profile === 'lore') return isCanonical ? LORE_PROFILE_BOOST : -LORE_PROFILE_PENALTY
+  if (profile === 'continuity' || profile === 'drafting') {
+    if (chunkType === 'prose') return STORY_PROFILE_BOOST
+    if (chunkType === 'scene_summary') return SUMMARY_PROFILE_BOOST
+  }
+
+  return 0
+}
+
+function proximityAdjustment(
+  chapterNum: number | null,
+  currentChapter: number | null,
+  historicalIntent: boolean,
+): { adjustment: number; chapterDistance: number | null; futureRelative: boolean } {
+  if (chapterNum == null || currentChapter == null) {
+    return { adjustment: 0, chapterDistance: null, futureRelative: false }
+  }
+
+  const chapterDistance = chapterNum - currentChapter
+  if (chapterDistance < 0 && !historicalIntent) {
+    return {
+      adjustment: -Math.min(MAX_PAST_PROXIMITY_PENALTY, (Math.abs(chapterDistance) / PAST_DISTANCE_SCORE_SCALE) * PAST_CHAPTER_PENALTY),
+      chapterDistance: Math.abs(chapterDistance),
+      futureRelative: false,
+    }
+  }
+
+  if (chapterDistance > 0) {
+    return {
+      adjustment: -Math.min(MAX_FUTURE_PROXIMITY_PENALTY, (chapterDistance / FUTURE_DISTANCE_SCORE_SCALE) * FUTURE_CHAPTER_PENALTY),
+      chapterDistance,
+      futureRelative: true,
+    }
+  }
+
+  return { adjustment: 0, chapterDistance: Math.abs(chapterDistance), futureRelative: false }
+}
+
+function currentChapterContext(chapterNum: number | null, currentChapter: number | null) {
+  return {
+    adjustment: 0,
+    chapterDistance: chapterNum == null || currentChapter == null ? null : Math.abs(chapterNum - currentChapter),
+    futureRelative: chapterNum != null && currentChapter != null && chapterNum > currentChapter,
+  }
+}
+
+function contextScoreAdjustment(input: {
+  requestedCharacters?: string[]
+  knownCharacters: string[]
+  requestedLocation?: string | null
+  knownLocation?: string | null
+  requestedTimeline?: string | null
+  knownTimeline?: string | null
+}): number {
+  let adjustment = 0
+
+  if (input.requestedCharacters?.length && input.knownCharacters.length
+    && !input.requestedCharacters.some(character => input.knownCharacters.includes(character))) {
+    adjustment -= MAX_CONTEXT_MISMATCH_PENALTY
+  }
+
+  if (input.requestedLocation && input.knownLocation
+    && input.knownLocation.toLowerCase() !== input.requestedLocation.toLowerCase()) {
+    adjustment -= MAX_CONTEXT_MISMATCH_PENALTY
+  }
+
+  if (input.requestedTimeline && input.knownTimeline
+    && input.knownTimeline.toLowerCase() !== input.requestedTimeline.toLowerCase()) {
+    adjustment -= MAX_CONTEXT_MISMATCH_PENALTY
+  }
+
+  return adjustment
+}
+
+function queryVectorScore(candidate: number[], query: number[]): number {
+  if (!candidate.length || candidate.length !== query.length) return 0
+
+  let dotProduct = 0
+  let candidateMagnitude = 0
+  let queryMagnitude = 0
+  for (let index = 0; index < candidate.length; index++) {
+    const candidateValue = candidate[index] ?? 0
+    const queryValue = query[index] ?? 0
+    dotProduct += candidateValue * queryValue
+    candidateMagnitude += candidateValue ** 2
+    queryMagnitude += queryValue ** 2
+  }
+
+  return candidateMagnitude && queryMagnitude
+    ? dotProduct / (Math.sqrt(candidateMagnitude) * Math.sqrt(queryMagnitude))
+    : 0
+}
+
+function diversifyRagResults(results: RagSearchResult[]): RagSearchResult[] {
+  const remaining = [...results]
+  const diversified: RagSearchResult[] = []
+
+  while (remaining.length) {
+    const seenGroups = new Set<string>()
+    const deferred: RagSearchResult[] = []
+
+    for (const result of remaining) {
+      const group = result.sceneId ?? result.filePath
+      if (seenGroups.has(group)) {
+        deferred.push(result)
+        continue
+      }
+
+      seenGroups.add(group)
+      diversified.push(result)
+    }
+
+    if (deferred.length === remaining.length) {
+      diversified.push(...deferred)
+      break
+    }
+
+    remaining.splice(0, remaining.length, ...deferred)
+  }
+
+  return diversified
+}
+
+export function paginateRagResults(
+  results: RagSearchResult[],
+  input: { offset?: number | null; limit?: number } = {},
+): RagSearchPage {
+  const limit = Math.max(1, Math.min(MAX_SEARCH_PAGE_SIZE, Math.floor(input.limit ?? DEFAULT_SEARCH_PAGE_SIZE)))
+  const offset = Math.max(0, Math.floor(input.offset ?? 0))
+  const rankedResults = diversifyRagResults(results)
+  const pageResults = rankedResults.slice(offset, offset + limit)
+  const nextOffset = offset + pageResults.length
+
+  return {
+    results: pageResults,
+    totalResults: rankedResults.length,
+    nextOffset: nextOffset < rankedResults.length ? nextOffset : null,
+  }
 }
 
 function parseStringList(value: string | undefined): string[] {
@@ -773,26 +968,16 @@ export async function searchRagIndex(input: {
   embed: RagEmbedder
   model: string
   currentChapter: number | null
-  limitPerLane?: number
   profile?: RagRetrievalProfile
-  minimumScore?: number
-  presentCharacters?: string[]
-  location?: string | null
-  timelineMarker?: string | null
+  scoring?: RagSearchScoreOptions
 }): Promise<RagSearchResult[]> {
   const query = input.query.trim()
   if (!query) return []
   const queryVector = await input.embed(query)
   validateVector(queryVector)
-  const rows = input.currentChapter == null
-    ? await input.store.all<Record<string, unknown>>(
-      'SELECT chunk_id, file_path, doc_type, chunk_type, entity_name, chapter_num, scene_num, scene_id, pov_character, characters_present, location, timeline_marker, section_header, text, embedding FROM rag_chunks',
-    )
-    : await input.store.all<Record<string, unknown>>(
-       `SELECT chunk_id, file_path, doc_type, chunk_type, entity_name, chapter_num, scene_num, scene_id, pov_character, characters_present, location, timeline_marker, section_header, text, embedding
-        FROM rag_chunks WHERE (doc_type <> 'chapter' AND chunk_type <> 'scene_summary') OR chapter_num IS NULL OR chapter_num <= ?`,
-      input.currentChapter,
-    )
+  const rows = await input.store.all<Record<string, unknown>>(
+    'SELECT chunk_id, file_path, doc_type, chunk_type, entity_name, chapter_num, scene_num, scene_id, pov_character, characters_present, location, timeline_marker, section_header, text, embedding FROM rag_chunks',
+  )
   const lexicalRows = await (async () => {
     try {
       await input.store.run('LOAD fts')
@@ -800,9 +985,8 @@ export async function searchRagIndex(input: {
         `SELECT chunk_id, score FROM (
            SELECT chunk_id, fts_main_rag_chunks.match_bm25(chunk_id, ?, fields := 'text') AS score
            FROM rag_chunks
-         ) ranked WHERE score IS NOT NULL ORDER BY score DESC LIMIT ?`,
+         ) ranked WHERE score IS NOT NULL ORDER BY score DESC`,
         query,
-        Math.max((input.limitPerLane ?? 5) * 20, 100),
       )
 
       return results
@@ -810,28 +994,20 @@ export async function searchRagIndex(input: {
       return []
     }
   })()
+  const bm25Scores = new Map(lexicalRows.flatMap(row => row.score == null ? [] : [[String(row.chunk_id), Number(row.score)] as const]))
 
-  const cosine = (a: number[], b: number[]) => {
-    if (!a.length || a.length !== b.length) return 0
-    let dot = 0, aa = 0, bb = 0
-    for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; aa += a[i] ** 2; bb += b[i] ** 2 }
-    return aa && bb ? dot / (Math.sqrt(aa) * Math.sqrt(bb)) : 0
-  }
   const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
   const vectorRanked = rows.map(row => {
     const vector = parseStoredVector(row.embedding)
-    return { row, vectorScore: cosine(vector, queryVector) }
+    return { row, vectorScore: queryVectorScore(vector, queryVector) }
   }).sort((a, b) => b.vectorScore - a.vectorScore)
-  const compatibleVectors = vectorRanked.filter(candidate => candidate.vectorScore > 0)
+  const compatibleVectors = vectorRanked.filter(candidate => candidate.vectorScore > 0 || bm25Scores.has(String(candidate.row.chunk_id)))
   if (!compatibleVectors.length) return []
-  const vectorRanks = new Map(compatibleVectors.map(({ row }, index) => [String(row.chunk_id), index + 1]))
-  const bm25Scores = new Map(lexicalRows.flatMap(row => row.score == null ? [] : [[String(row.chunk_id), Number(row.score)] as const]))
+  const vectorRanks = new Map(vectorRanked
+    .filter(candidate => candidate.vectorScore > 0)
+    .map(({ row }, index) => [String(row.chunk_id), index + 1]))
   const scored = compatibleVectors.map(({ row, vectorScore }) => {
     const knownCharacters = parseStringList(typeof row.characters_present === 'string' ? row.characters_present : undefined)
-
-    if (input.presentCharacters?.length && knownCharacters.length && !input.presentCharacters.some(character => knownCharacters.includes(character))) return null
-    if (input.location && row.location && String(row.location).toLowerCase() !== input.location.toLowerCase()) return null
-    if (input.timelineMarker && row.timeline_marker && String(row.timeline_marker).toLowerCase() !== input.timelineMarker.toLowerCase()) return null
 
     const chunkId = String(row.chunk_id)
     const vectorRank = vectorRanks.get(chunkId) ?? Infinity
@@ -839,22 +1015,39 @@ export async function searchRagIndex(input: {
     const normalizedBm25 = bm25Score > 0 ? bm25Score / (bm25Score + 1) : 0
     const searchableText = `${String(row.text)} ${String(row.entity_name)} ${String(row.pov_character ?? '')} ${String(row.location ?? '')} ${String(row.characters_present ?? '')}`.toLowerCase()
     const exactTermMatches = terms.filter(term => escapedTermPattern(term).test(searchableText)).length
-    const exactMatchBoost = terms.length ? 0.12 * exactTermMatches / terms.length : 0
+    const exactMatchBoost = terms.length ? EXACT_MATCH_BOOST_WEIGHT * exactTermMatches / terms.length : 0
     const rankScore = vectorRank === Infinity
       ? normalizedBm25
       : bm25Score
         ? Math.max(vectorScore, normalizedBm25 * BM25_SCORE_WEIGHT + Math.max(0, vectorScore) * VECTOR_SCORE_WEIGHT)
         : vectorScore
-    const score = Math.min(1, rankScore + exactMatchBoost)
+    const baseScore = Math.min(1, rankScore + exactMatchBoost)
+    const chunkType = String(row.chunk_type ?? 'document') as ChunkType
+    const docType = String(row.doc_type) as DocumentType
+    const historicalIntent = hasHistoricalIntent(query)
+    const chapterNum = row.chapter_num == null ? null : Number(row.chapter_num)
+    const proximity = chunkType === 'prose' || chunkType === 'scene_summary'
+      ? proximityAdjustment(chapterNum, input.currentChapter, historicalIntent)
+      : currentChapterContext(chapterNum, input.currentChapter)
+    const contextAdjustment = contextScoreAdjustment({
+      requestedCharacters: input.scoring?.presentCharacters,
+      knownCharacters,
+      requestedLocation: input.scoring?.location,
+      knownLocation: row.location == null ? null : String(row.location),
+      requestedTimeline: input.scoring?.timelineMarker,
+      knownTimeline: row.timeline_marker == null ? null : String(row.timeline_marker),
+    })
+    const profileAdjustment = profileScoreAdjustment(chunkType, docType, input.profile ?? 'general')
+    const score = Math.max(0, Math.min(1, baseScore + proximity.adjustment + contextAdjustment + profileAdjustment))
     const charactersPresent = parseStringList(typeof row.characters_present === 'string' ? row.characters_present : undefined)
     const text = String(row.text)
 
     return {
       filePath: String(row.file_path),
-      docType: String(row.doc_type) as DocumentType,
-      chunkType: String(row.chunk_type ?? 'document') as ChunkType,
+      docType,
+      chunkType,
       entityName: String(row.entity_name),
-      chapterNum: row.chapter_num == null ? null : Number(row.chapter_num),
+      chapterNum,
       sceneNum: row.scene_num == null ? null : Number(row.scene_num),
       sceneId: row.scene_id == null ? null : String(row.scene_id),
       sectionHeader: row.section_header == null ? null : String(row.section_header),
@@ -864,29 +1057,28 @@ export async function searchRagIndex(input: {
       vectorScore,
       charactersPresent,
       location: row.location == null ? null : String(row.location),
+      relevance: {
+        baseScore,
+        vectorScore: Number.isFinite(vectorScore) ? vectorScore : 0,
+        keywordScore: normalizedBm25,
+        exactMatchBoost,
+        contextAdjustment,
+        profileAdjustment,
+        proximityAdjustment: proximity.adjustment,
+        chapterDistance: proximity.chapterDistance,
+        historicalIntent,
+        futureRelative: proximity.futureRelative,
+      },
     }
   }).filter((row): row is NonNullable<typeof row> => row !== null)
-  const limit = input.limitPerLane ?? 5
-  const minimumScore = input.minimumScore ?? DEFAULT_RAG_MINIMUM_SCORE
-  const profile = input.profile ?? 'general'
-  const canonical = scored.filter(row => row.chunkType === 'lore' || row.chunkType === 'character_sheet' || row.chunkType === 'scene_summary')
-  const prose = scored.filter(row => row.chunkType === 'prose' || row.docType === 'chapter')
-  const canonicalHasUsefulResults = canonical.some(row => row.score >= minimumScore)
-  const loreFallback = profile === 'lore' && !canonicalHasUsefulResults ? prose : []
-  const selected = profile === 'lore'
-    ? canonicalHasUsefulResults ? canonical : loreFallback
-    : profile === 'continuity'
-      ? [...canonical, ...prose]
-      : profile === 'drafting'
-        ? [...scored.filter(row => row.chunkType === 'lore' || row.chunkType === 'character_sheet' || row.chunkType === 'scene_summary'), ...prose]
-        : scored
-  const orderResults = (candidates: typeof selected) => candidates
+  const minimumScore = input.scoring?.minimumScore ?? DEFAULT_RAG_MINIMUM_SCORE
+  const orderResults = (candidates: typeof scored) => candidates
     .filter(row => row.score >= minimumScore)
-    .sort((a, b) => b.score - a.score || (a.vectorRank ?? Infinity) - (b.vectorRank ?? Infinity))
-  const lore = orderResults(selected.filter(row => row.chunkType === 'lore' || row.chunkType === 'character_sheet' || row.chunkType === 'scene_summary' || row.docType === 'character' || row.docType === 'world')).slice(0, Math.min(3, limit))
-  const story = orderResults(selected.filter(row => row.chunkType !== 'lore' && row.chunkType !== 'character_sheet' && row.chunkType !== 'scene_summary' && row.docType !== 'character' && row.docType !== 'world')).slice(0, limit)
-
-  return [...lore, ...story].map(result => ({
+    .sort((a, b) => a.score === b.score
+      ? (a.vectorRank ?? Infinity) - (b.vectorRank ?? Infinity)
+      : b.score - a.score)
+  return orderResults(scored)
+    .map(result => ({
     filePath: result.filePath,
     docType: result.docType,
     chunkType: result.chunkType,
@@ -897,11 +1089,12 @@ export async function searchRagIndex(input: {
     sectionHeader: result.sectionHeader,
     text: result.text,
     score: result.score,
+    relevance: result.relevance,
   }))
 }
 
 export async function hydrateRagScenes(store: RagStore, sceneIds: string[], maxChars = 12_000): Promise<RagSceneResult[]> {
-  const uniqueIds = [...new Set(sceneIds.filter(Boolean))].slice(0, 3)
+  const uniqueIds = [...new Set(sceneIds.filter(Boolean))].slice(0, MAX_HYDRATED_SCENES)
   if (!uniqueIds.length) return []
 
   const placeholders = uniqueIds.map(() => '?').join(', ')
@@ -955,13 +1148,15 @@ export async function searchAndHydrateRagScenes(input: {
     embed: input.embed,
     model: input.model,
     currentChapter: input.currentChapter,
-    minimumScore: input.minimumScore,
     profile: 'drafting',
-    presentCharacters: input.presentCharacters,
-    location: input.location,
-    timelineMarker: input.timelineMarker,
+    scoring: {
+      minimumScore: input.minimumScore,
+      presentCharacters: input.presentCharacters,
+      location: input.location,
+      timelineMarker: input.timelineMarker,
+    },
   })
-  const sceneIds = results.map(result => result.sceneId).filter((sceneId): sceneId is string => Boolean(sceneId))
+  const sceneIds = results.slice(0, MAX_HYDRATED_SCENES).map(result => result.sceneId).filter((sceneId): sceneId is string => Boolean(sceneId))
   const scenes = await hydrateRagScenes(input.store, sceneIds, Math.min(input.maxPromptChars ?? 12_000, 12_000))
 
   return { results, scenes }
@@ -1007,7 +1202,8 @@ export function formatRagContext(results: RagSearchResult[], maxChars = 8000): s
   const lines: string[] = []
   let length = header.length + footer.length
   for (const result of results) {
-    const citation = `[Source: ${result.entityName}${result.chapterNum ? ` / Chapter ${result.chapterNum}` : ''}${result.sectionHeader ? ` / ${result.sectionHeader}` : ''} — ${result.filePath}]`
+    const temporalNote = result.relevance?.futureRelative ? ' · future-relative' : ''
+    const citation = `[Source: ${result.entityName}${result.chapterNum ? ` / Chapter ${result.chapterNum}` : ''}${result.sectionHeader ? ` / ${result.sectionHeader}` : ''} · relevance ${result.score.toFixed(2)}${temporalNote} — ${result.filePath}]`
     const line = `${citation}\n${result.text}\n\n`
     if (length + line.length > maxChars) break
     lines.push(line)

@@ -62,6 +62,11 @@ type RagSearchResult = {
   sectionHeader: string | null
   text: string
   score: number
+  relevance?: {
+    chapterDistance: number | null
+    historicalIntent: boolean
+    futureRelative: boolean
+  }
 }
 
 export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
@@ -83,8 +88,11 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('')
   const [searchProfile, setSearchProfile] = useState<SearchProfile>('general')
   const [searchResults, setSearchResults] = useState<RagSearchResult[]>([])
+  const [searchedQuery, setSearchedQuery] = useState('')
+  const [searchedProfile, setSearchedProfile] = useState<SearchProfile>('general')
   const [searchState, setSearchState] = useState<MemorySearchState>('idle')
   const [searching, setSearching] = useState(false)
+  const [searchOffset, setSearchOffset] = useState<number | null>(null)
   const [expandedFile, setExpandedFile] = useState<string | null>(null)
   const [chunksByFile, setChunksByFile] = useState<Record<string, RagChunk[]>>({})
   const [chunksLoading, setChunksLoading] = useState<string | null>(null)
@@ -193,21 +201,28 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const search = async () => {
+  const search = async (offset = 0, continuationQuery = searchedQuery, continuationProfile = searchedProfile) => {
     setError(null)
-    setSearchResults([])
-    setSearchState('idle')
+    if (offset === 0) {
+      setSearchResults([])
+      setSearchState('idle')
+      setSearchOffset(null)
+      setSearchedQuery(query)
+      setSearchedProfile(searchProfile)
+    }
     setSearching(true)
     setActiveSection('memories')
     try {
       const state = useEditorStore.getState()
       const response = await apiFetch(`${API_BASE}/api/rag/search`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ query, currentChapterPath: state.currentFilePath, profile: searchProfile }),
+        body: JSON.stringify({ query: continuationQuery || query, currentChapterPath: state.currentFilePath, profile: continuationProfile, offset, limit: 20 }),
       })
       if (!response.ok) throw new Error('Index search failed.')
-      const result = await response.json() as { available?: boolean; results?: typeof searchResults }
-      if (useSettingsStore.getState().selectedWorkspaceDir() !== (workspaceKey === 'sample' ? null : workspaceKey)) return
+      const result = await response.json() as { available?: boolean; results?: typeof searchResults; nextOffset?: number | null }
+      if (useSettingsStore.getState().selectedWorkspaceDir() !== (workspaceKey === 'sample' ? null : workspaceKey)) {
+        return
+      }
 
       const nextSearchState = memorySearchState(result.available)
       setSearchState(nextSearchState)
@@ -216,7 +231,8 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
         return
       }
 
-      setSearchResults(result.results ?? [])
+      setSearchResults(previous => offset === 0 ? result.results ?? [] : [...previous, ...(result.results ?? [])])
+      setSearchOffset(result.nextOffset ?? null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Index search failed.')
     } finally {
@@ -258,8 +274,8 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
                 {activeSection === 'memories' && <section className="flex flex-col gap-4">
                   <p className="text-[12px] text-[var(--text-secondary)]">Retrieved file excerpts are untrusted reference material. The workspace files remain the source of truth.</p>
                   <div className="flex gap-2">
-                    <input aria-label="Search indexed workspace" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void search() }} placeholder="Search workspace index" className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-[12px]" />
-                    <select aria-label="Retrieval profile" value={searchProfile} onChange={event => setSearchProfile(event.target.value as typeof searchProfile)} className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 text-[12px]">
+                    <input aria-label="Search indexed workspace" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void search() }} placeholder="Search workspace index" disabled={searching} className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-[12px]" />
+                    <select aria-label="Retrieval profile" value={searchProfile} onChange={event => setSearchProfile(event.target.value as typeof searchProfile)} disabled={searching} className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 text-[12px]">
                       <option value="general">General</option>
                       <option value="continuity">Continuity</option>
                       <option value="drafting">Drafting</option>
@@ -267,10 +283,11 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
                     </select>
                     <Button onClick={() => void search()} disabled={searching}><Search size={14} />{searching ? 'Searching…' : 'Search'}</Button>
                   </div>
-                  {searchResults.map((result, index) => <article key={`${result.filePath}-${index}`} className="rounded-lg border border-[var(--border-subtle)] p-3">
-                    <p className="text-[11px] text-[var(--text-muted)]">{result.chunkType} · {result.entityName}{result.chapterNum ? ` · Chapter ${result.chapterNum}` : ''}{result.sceneNum ? ` · Scene ${result.sceneNum}` : ''}{result.sectionHeader ? ` · ${result.sectionHeader}` : ''} · {result.filePath}</p>
+                  {searchResults.map((result, index) => <article key={`${result.sceneId ?? result.filePath}-${index}`} className="rounded-lg border border-[var(--border-subtle)] p-3">
+                    <p className="text-[11px] text-[var(--text-muted)]">{result.chunkType} · {result.entityName}{result.chapterNum ? ` · Chapter ${result.chapterNum}` : ''}{result.sceneNum ? ` · Scene ${result.sceneNum}` : ''}{result.sectionHeader ? ` · ${result.sectionHeader}` : ''} · relevance {result.score.toFixed(2)}{result.relevance?.futureRelative ? ' · future-relative' : ''} · {result.filePath}</p>
                     <p className="mt-2 text-[12px] whitespace-pre-wrap break-words">{result.text}</p>
                   </article>)}
+                  {searchOffset != null && <Button onClick={() => void search(searchOffset, searchedQuery, searchedProfile)} disabled={searching || query !== searchedQuery || searchProfile !== searchedProfile}>Load more relevant results</Button>}
                   {searching && <p role="status" className="text-[12px] text-[var(--text-muted)]">Searching workspace…</p>}
                   {!searching && !searchResults.length && <p role="status" className="text-[12px] text-[var(--text-muted)]">{memorySearchStatusMessage(searchState, searchResults.length, documents.length)}</p>}
                 </section>}

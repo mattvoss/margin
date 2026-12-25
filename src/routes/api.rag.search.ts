@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { err, json, readJson } from '../server/http.server'
 import { createRagEmbedder, ragConfig } from '../server/rag-config.server'
 import { readWorkspaceFile, requestSettings, requestWorkspaceDir } from '../server/storage.server'
-import { currentChapterNumber, formatRagContext, getRagStatus, ragDatabasePath, searchRagIndex, withRagStore } from '../server/rag-index.server'
+import { currentChapterNumber, DEFAULT_SEARCH_PAGE_SIZE, formatRagContext, getRagStatus, MAX_SEARCH_PAGE_SIZE, paginateRagResults, ragDatabasePath, searchRagIndex, withRagStore } from '../server/rag-index.server'
 
 export const Route = createFileRoute('/api/rag/search')({
   server: { handlers: { POST: async ({ request }) => {
@@ -12,7 +12,9 @@ export const Route = createFileRoute('/api/rag/search')({
     const workspace = await requestWorkspaceDir(request)
     const settings = await requestSettings(request, body)
     const config = ragConfig(process.env, settings)
-    if (!config.enabled || !config.embeddingUrl || !config.embeddingModel) return json({ available: false, results: [], context: '' })
+    if (!config.enabled || !config.embeddingUrl || !config.embeddingModel) {
+      return json({ available: false, results: [], totalResults: 0, nextOffset: null, context: '' })
+    }
     let chapterPath = typeof body.currentChapterPath === 'string' ? body.currentChapterPath : null
     let chapterContent: string | null = null
     if (chapterPath) {
@@ -23,10 +25,14 @@ export const Route = createFileRoute('/api/rag/search')({
     const profile = requestedProfile === 'continuity' || requestedProfile === 'drafting' || requestedProfile === 'lore'
       ? requestedProfile
       : 'general'
+    const requestedLimit = typeof body.limit === 'number' && Number.isInteger(body.limit) ? body.limit : DEFAULT_SEARCH_PAGE_SIZE
+    const requestedOffset = typeof body.offset === 'number' && Number.isInteger(body.offset) ? body.offset : 0
+    const limit = Math.max(1, Math.min(MAX_SEARCH_PAGE_SIZE, requestedLimit))
+    const offset = Math.max(0, requestedOffset)
     try {
-      const { hasIndex, results } = await withRagStore(ragDatabasePath(config, workspace), async store => {
+      const searchResult = await withRagStore(ragDatabasePath(config, workspace), async store => {
         const status = await getRagStatus(store)
-        if (status.documentCount === 0) return { hasIndex: false, results: [] }
+        if (status.documentCount === 0) return { hasIndex: false as const, page: null }
         const results = await searchRagIndex({
           store,
           query,
@@ -34,15 +40,20 @@ export const Route = createFileRoute('/api/rag/search')({
           model: config.embeddingModel!,
           currentChapter,
           profile,
-          minimumScore: config.minimumScore,
+          scoring: { minimumScore: config.minimumScore },
         })
-        return { hasIndex: true, results }
+        return { hasIndex: true as const, page: paginateRagResults(results, { offset, limit }) }
       })
-      if (!hasIndex) return json({ available: true, currentChapter, results: [], context: '' })
-      return json({ available: true, currentChapter, results, context: formatRagContext(results, config.maxPromptChars) })
+      if (!searchResult.hasIndex || !searchResult.page) return json({ available: true, currentChapter, results: [], totalResults: 0, nextOffset: null, context: '' })
+      return json({
+        available: true,
+        currentChapter,
+        ...searchResult.page,
+        context: formatRagContext(searchResult.page.results, config.maxPromptChars),
+      })
     } catch (error) {
       console.warn('Workspace RAG search failed:', error)
-      return json({ available: false, results: [], context: '' })
+      return json({ available: false, results: [], totalResults: 0, nextOffset: null, context: '' })
     }
   } } },
 })

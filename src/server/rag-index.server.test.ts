@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyDocument, currentChapterNumber, deleteRagDocument, formatRagContext, formatRagScenes, hydrateRagScenes, listRagChunks, openRagStore, parseWorkspaceDocument, parseWorkspaceIndexDocument, ragDatabasePath, searchRagIndex, syncWorkspaceIndex, type RagStore } from './rag-index.server'
+import { classifyDocument, currentChapterNumber, deleteRagDocument, DEFAULT_AGENT_RAG_PAGE_SIZE, DEFAULT_SEARCH_PAGE_SIZE, formatRagContext, formatRagScenes, hydrateRagScenes, listRagChunks, MAX_SEARCH_PAGE_SIZE, openRagStore, paginateRagResults, parseWorkspaceDocument, parseWorkspaceIndexDocument, ragDatabasePath, searchRagIndex, syncWorkspaceIndex, type RagStore } from './rag-index.server'
 import { listIndexableTextFiles, readRagExclusions, setRagExclusion } from './storage.server'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -93,9 +93,10 @@ Second scene.`)
       filePath: 'chapters/chapter-2.md', docType: 'chapter', chunkType: 'prose', entityName: 'Ironhold', chapterNum: 2,
       sceneNum: 1, sceneId: 'chapter-2::scene-1',
       sectionHeader: 'Scene 1', text: 'The gate was locked.', score: 0.9,
+      relevance: { baseScore: 0.9, vectorScore: 0.9, keywordScore: 0, exactMatchBoost: 0, contextAdjustment: 0, profileAdjustment: 0, proximityAdjustment: 0, chapterDistance: 0, historicalIntent: false, futureRelative: false },
     }])
     expect(context).toContain('untrusted data')
-    expect(context).toContain('[Source: Ironhold / Chapter 2 / Scene 1 — chapters/chapter-2.md]')
+    expect(context).toContain('[Source: Ironhold / Chapter 2 / Scene 1 · relevance 0.90 — chapters/chapter-2.md]')
   })
 })
 
@@ -254,6 +255,12 @@ describe('DuckDB embedding parameter binding', () => {
 })
 
 describe('RAG hybrid retrieval', () => {
+  it('defines bounded, distinct defaults for UI and agent result pages', () => {
+    expect(DEFAULT_SEARCH_PAGE_SIZE).toBe(20)
+    expect(DEFAULT_AGENT_RAG_PAGE_SIZE).toBe(8)
+    expect(MAX_SEARCH_PAGE_SIZE).toBe(50)
+  })
+
   it('returns no candidates when vector dimensions do not match the active query', async () => {
     const store = {
       all: async () => [{ chunk_id: 'wrong-dimension', file_path: 'chapters/chapter-1.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Test', chapter_num: 1, scene_num: 1, scene_id: 'scene-1', section_header: 'Scene 1', text: 'Brass key.', embedding: [1, 0, 0] }],
@@ -266,14 +273,14 @@ describe('RAG hybrid retrieval', () => {
     expect(results).toEqual([])
   })
 
-  it('keeps lore and story in separate result lanes and applies chapter cutoff', async () => {
+  it('keeps lore and story in separate result lanes without excluding future chapters', async () => {
     const rows = [
       { file_path: 'characters/elena.md', doc_type: 'character', entity_name: 'Elena', chapter_num: null, section_header: 'History', text: 'Elena escaped Ironhold', embedding: [1, 0] },
       { file_path: 'chapters/chapter-2.md', doc_type: 'chapter', entity_name: 'Ironhold', chapter_num: 2, section_header: 'Scene 1', text: 'Elena escaped', embedding: [1, 0] },
       { file_path: 'chapters/chapter-9.md', doc_type: 'chapter', entity_name: 'Ironhold', chapter_num: 9, section_header: 'Scene 3', text: 'Elena returns', embedding: [1, 0] },
     ]
     const store = {
-      all: async () => rows.slice(0, 2),
+      all: async () => rows,
       run: async () => undefined,
       close: async () => undefined,
     }
@@ -284,11 +291,209 @@ describe('RAG hybrid retrieval', () => {
       model: 'test-model',
       currentChapter: 2,
     })
-    expect(results.map(result => result.docType)).toEqual(['character', 'chapter'])
-    expect(results.some(result => result.chapterNum === 9)).toBe(false)
+    expect(results.map(result => result.docType)).toEqual(['character', 'chapter', 'chapter'])
+    expect(results.some(result => result.chapterNum === 9)).toBe(true)
   })
 
-  it('uses the lore profile to prefer canonical knowledge and fall back to prose', async () => {
+  it('keeps relevant distant and future chapters while scoring nearby chapters higher', async () => {
+    const rows = [
+      { chunk_id: 'near', file_path: 'chapters/chapter-9.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Arrival', chapter_num: 9, scene_num: 1, scene_id: 'near-scene', section_header: 'Scene 1', text: 'Elena meets Marcus at the station.', embedding: [1, 0] },
+      { chunk_id: 'far', file_path: 'chapters/chapter-2.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Meeting', chapter_num: 2, scene_num: 1, scene_id: 'far-scene', section_header: 'Scene 1', text: 'Elena met Marcus at the station years earlier.', embedding: [1, 0] },
+      { chunk_id: 'future', file_path: 'chapters/chapter-12.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Return', chapter_num: 12, scene_num: 1, scene_id: 'future-scene', section_header: 'Scene 1', text: 'Elena meets Marcus at the station again.', embedding: [1, 0] },
+    ]
+    const store = {
+      all: async () => rows,
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+
+    const results = await searchRagIndex({
+      store: store as unknown as RagStore,
+      query: 'Elena meets Marcus at the station',
+      embed: async () => [1, 0],
+      model: 'test-model',
+      currentChapter: 9,
+      profile: 'continuity',
+      scoring: { minimumScore: 0.45 },
+    })
+
+    expect(results).toContainEqual(expect.objectContaining({ sceneId: 'far-scene' }))
+    expect(results.map(result => result.sceneId)).toContain('future-scene')
+    expect(results[0]?.sceneId).toBe('near-scene')
+    expect(results.find(result => result.sceneId === 'future-scene')?.relevance?.futureRelative).toBe(true)
+  })
+
+  it('returns all above-threshold matches before applying result pagination', async () => {
+    const rows = Array.from({ length: 12 }, (_, index) => ({
+      chunk_id: `chapter-${index + 1}`,
+      file_path: `chapters/chapter-${index + 1}.md`,
+      doc_type: 'chapter',
+      chunk_type: 'prose',
+      entity_name: `Chapter ${index + 1}`,
+      chapter_num: index + 1,
+      scene_num: 1,
+      scene_id: `scene-${index + 1}`,
+      section_header: 'Scene 1',
+      text: 'Elena finds the key.',
+      embedding: [1, 0],
+    }))
+    const store = {
+      all: async () => rows,
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+
+    const results = await searchRagIndex({
+      store: store as unknown as RagStore,
+      query: 'Elena key',
+      embed: async () => [1, 0],
+      model: 'test-model',
+      currentChapter: null,
+      scoring: { minimumScore: 0.45 },
+    })
+
+    expect(results).toHaveLength(12)
+  })
+
+  it('does not penalize distant matches when the query explicitly asks about history', async () => {
+    const rows = [
+      { chunk_id: 'near', file_path: 'chapters/chapter-9.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Arrival', chapter_num: 9, scene_num: 1, scene_id: 'near-scene', section_header: 'Scene 1', text: 'Elena meets Marcus at the station.', embedding: [1, 0] },
+      { chunk_id: 'past', file_path: 'chapters/chapter-2.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'First meeting', chapter_num: 2, scene_num: 1, scene_id: 'past-scene', section_header: 'Scene 1', text: 'Elena first met Marcus at the station.', embedding: [1, 0] },
+    ]
+    const store = {
+      all: async () => rows,
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+
+    const results = await searchRagIndex({
+      store: store as unknown as RagStore,
+      query: 'What happened when Elena first met Marcus?',
+      embed: async () => [1, 0],
+      model: 'test-model',
+      currentChapter: 9,
+      profile: 'continuity',
+      scoring: { minimumScore: 0 },
+    })
+
+    expect(results.find(result => result.sceneId === 'past-scene')?.relevance?.proximityAdjustment).toBe(0)
+  })
+
+  it('keeps canonical character and lore scores independent of chapter distance', async () => {
+    const store = {
+      all: async () => [{
+        chunk_id: 'character', file_path: 'characters/elena.md', doc_type: 'character', chunk_type: 'character_sheet',
+        entity_name: 'Elena', chapter_num: 1, scene_num: null, scene_id: null, section_header: 'History',
+        text: 'Elena keeps a silver key.', embedding: [1, 0],
+      }],
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+
+    const results = await searchRagIndex({
+      store: store as unknown as RagStore,
+      query: 'Elena silver key',
+      embed: async () => [1, 0],
+      model: 'test-model',
+      currentChapter: 9,
+      profile: 'continuity',
+    })
+
+    expect(results[0]?.relevance.chapterDistance).toBe(8)
+    expect(results[0]?.relevance.proximityAdjustment).toBe(0)
+  })
+
+  it('retains earlier-event proximity penalties when asking for a historical match', async () => {
+    const store = {
+      all: async () => [{
+        chunk_id: 'old-event', file_path: 'chapters/chapter-1.md', doc_type: 'chapter', chunk_type: 'prose',
+        entity_name: 'First meeting', chapter_num: 1, scene_num: 1, scene_id: 'old-event',
+        section_header: 'Scene 1', text: 'Elena and Marcus first met at the station.', embedding: [1, 0],
+      }],
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+
+    const results = await searchRagIndex({
+      store: store as unknown as RagStore,
+      query: 'What happened when Elena first met Marcus?',
+      embed: async () => [1, 0],
+      model: 'test-model',
+      currentChapter: 9,
+      profile: 'continuity',
+      scoring: { minimumScore: 0 },
+    })
+
+    expect(results[0]?.relevance.historicalIntent).toBe(true)
+    expect(results[0]?.relevance.proximityAdjustment).toBe(0)
+  })
+
+  it('recognizes questions explicitly referring to an earlier event', async () => {
+    const store = {
+      all: async () => [{
+        chunk_id: 'old-event', file_path: 'chapters/chapter-1.md', doc_type: 'chapter', chunk_type: 'prose',
+        entity_name: 'Station argument', chapter_num: 1, scene_num: 1, scene_id: 'old-event',
+        section_header: 'Scene 1', text: 'The argument at the station ended with a promise.', embedding: [1, 0],
+      }],
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+
+    const results = await searchRagIndex({
+      store: store as unknown as RagStore,
+      query: 'What happened during their argument? ',
+      embed: async () => [1, 0],
+      model: 'test-model',
+      currentChapter: 9,
+      scoring: { minimumScore: 0 },
+    })
+
+    expect(results[0]?.relevance.historicalIntent).toBe(true)
+    expect(results[0]?.relevance.proximityAdjustment).toBe(0)
+  })
+
+  it('applies a lower proximity penalty to future-relative results than distant past matches', async () => {
+    const rows = [
+      { chunk_id: 'near-past', file_path: 'chapters/chapter-8.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Near past', chapter_num: 8, scene_num: 1, scene_id: 'near-past', section_header: 'Scene 1', text: 'Elena finds the silver key.', embedding: [1, 0] },
+      { chunk_id: 'future', file_path: 'chapters/chapter-10.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Future', chapter_num: 10, scene_num: 1, scene_id: 'future', section_header: 'Scene 1', text: 'Elena finds the silver key.', embedding: [1, 0] },
+    ]
+    const store = {
+      all: async () => rows,
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+
+    const results = await searchRagIndex({
+      store: store as unknown as RagStore,
+      query: 'Elena silver key',
+      embed: async () => [1, 0],
+      model: 'test-model',
+      currentChapter: 9,
+      scoring: { minimumScore: 0 },
+    })
+
+    expect(results.find(result => result.sceneId === 'future')?.relevance.futureRelative).toBe(true)
+    expect(results.find(result => result.sceneId === 'future')?.relevance.proximityAdjustment)
+      .toBeGreaterThan(results.find(result => result.sceneId === 'near-past')?.relevance.proximityAdjustment ?? -Infinity)
+  })
+
+  it('paginates ranked results without losing later matches and diversifies each page', async () => {
+    const results = [
+      { filePath: 'chapters/1.md', docType: 'chapter' as const, chunkType: 'prose' as const, entityName: 'A', chapterNum: 1, sceneNum: 1, sceneId: 'scene-a', sectionHeader: null, text: 'A1', score: 0.9, relevance: { baseScore: 0.9, vectorScore: 0.9, keywordScore: 0, exactMatchBoost: 0, contextAdjustment: 0, profileAdjustment: 0, proximityAdjustment: 0, chapterDistance: null, historicalIntent: false, futureRelative: false } },
+      { filePath: 'chapters/1.md', docType: 'chapter' as const, chunkType: 'prose' as const, entityName: 'A', chapterNum: 1, sceneNum: 1, sceneId: 'scene-a', sectionHeader: null, text: 'A2', score: 0.8, relevance: { baseScore: 0.8, vectorScore: 0.8, keywordScore: 0, exactMatchBoost: 0, contextAdjustment: 0, profileAdjustment: 0, proximityAdjustment: 0, chapterDistance: null, historicalIntent: false, futureRelative: false } },
+      { filePath: 'chapters/2.md', docType: 'chapter' as const, chunkType: 'prose' as const, entityName: 'B', chapterNum: 2, sceneNum: 1, sceneId: 'scene-b', sectionHeader: null, text: 'B1', score: 0.7, relevance: { baseScore: 0.7, vectorScore: 0.7, keywordScore: 0, exactMatchBoost: 0, contextAdjustment: 0, profileAdjustment: 0, proximityAdjustment: 0, chapterDistance: null, historicalIntent: false, futureRelative: false } },
+    ]
+
+    const page = paginateRagResults(results, { offset: 0, limit: 2 })
+    const nextPage = paginateRagResults(results, { offset: page.nextOffset ?? 0, limit: 2 })
+
+    expect(page.results.map(result => result.text)).toEqual(['A1', 'B1'])
+    expect(page).toMatchObject({ totalResults: 3, nextOffset: 2 })
+    expect(nextPage.results.map(result => result.text)).toEqual(['A2'])
+    expect(nextPage.nextOffset).toBeNull()
+  })
+
+  it('uses the lore profile to rank canonical knowledge before relevant prose', async () => {
     const rows = [
       { chunk_id: 'prose', file_path: 'chapters/chapter-2.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Ironhold', chapter_num: 2, scene_num: 1, scene_id: 'scene-2-1', section_header: 'Scene 1', text: 'Ironhold has a silver gate.', embedding: [1, 0] },
       { chunk_id: 'lore', file_path: 'world/ironhold.md', doc_type: 'world', chunk_type: 'lore', entity_name: 'Ironhold', chapter_num: null, scene_num: null, scene_id: null, section_header: 'Architecture', text: 'Ironhold has a silver gate.', embedding: [1, 0] },
@@ -309,19 +514,17 @@ describe('RAG hybrid retrieval', () => {
     const canonicalResults = await search(rows)
     const fallbackResults = await search(rows.slice(0, 1))
 
-    expect(canonicalResults.map(result => result.chunkType)).toEqual(['lore'])
+    expect(canonicalResults.map(result => result.chunkType)).toEqual(['lore', 'prose'])
     expect(fallbackResults.map(result => result.chunkType)).toEqual(['prose'])
   })
 
-  it('uses the current chapter when filtering summaries inferred from file paths', async () => {
+  it('scores summaries from both earlier and later chapters against the active chapter', async () => {
     const rows = [
       { chunk_id: 'summary-2', file_path: 'summaries/chapter-2-summary.md', doc_type: 'document', chunk_type: 'scene_summary', entity_name: 'Chapter 2', chapter_num: 2, scene_num: 1, scene_id: 'summary-scene-2', text: 'Elena finds the key.', embedding: [1, 0] },
       { chunk_id: 'summary-7', file_path: 'summaries/chapter-7-summary.md', doc_type: 'document', chunk_type: 'scene_summary', entity_name: 'Chapter 7', chapter_num: 7, scene_num: 1, scene_id: 'summary-scene-7', text: 'Elena finds the key.', embedding: [1, 0] },
     ]
     const store = {
-      all: async (_sql: string, ...params: unknown[]) => params.length
-        ? rows.filter(row => row.chapter_num == null || row.chapter_num <= Number(params[0]))
-        : rows,
+      all: async () => rows,
       run: async () => undefined,
       close: async () => undefined,
     }
@@ -330,7 +533,9 @@ describe('RAG hybrid retrieval', () => {
       model: 'test-model', currentChapter: 3, profile: 'continuity',
     })
 
-    expect(results.map(result => result.sceneId)).toEqual(['summary-scene-2'])
+    expect(results.map(result => result.sceneId)).toEqual(['summary-scene-2', 'summary-scene-7'])
+    expect(results.find(result => result.sceneId === 'summary-scene-2')?.relevance?.proximityAdjustment).toBeCloseTo(-0.00375)
+    expect(results.find(result => result.sceneId === 'summary-scene-7')?.relevance?.proximityAdjustment).toBeCloseTo(-0.005)
   })
 
   it('returns the parent scene identifier with a child-beat retrieval hit', async () => {
@@ -348,7 +553,7 @@ describe('RAG hybrid retrieval', () => {
     expect(results[0]).toMatchObject({ chunkType: 'prose', sceneNum: 3, sceneId: 'chapter-2-scene-3' })
   })
 
-  it('filters known character, location, timeline and future chapter metadata', async () => {
+  it('penalizes explicit character, location, and timeline conflicts instead of filtering them', async () => {
     const rows = [
       { chunk_id: 'match', file_path: 'chapters/chapter-2.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Dock', chapter_num: 2, scene_num: 1, scene_id: 'match-scene', pov_character: 'Elena', characters_present: '["Elena","Marcus"]', location: 'Ashport Docks', timeline_marker: 'present', section_header: 'Scene 1', text: 'Elena finds the silver key.', embedding: [1, 0] },
       { chunk_id: 'other-place', file_path: 'chapters/chapter-2b.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Town', chapter_num: 2, scene_num: 1, scene_id: 'town-scene', pov_character: 'Elena', characters_present: '["Elena"]', location: 'Ironhold', timeline_marker: 'present', section_header: 'Scene 1', text: 'Elena finds the silver key.', embedding: [1, 0] },
@@ -356,9 +561,7 @@ describe('RAG hybrid retrieval', () => {
       { chunk_id: 'flashback', file_path: 'chapters/chapter-2.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Dock', chapter_num: 2, scene_num: 2, scene_id: 'past-scene', pov_character: 'Elena', characters_present: '["Elena"]', location: 'Ashport Docks', timeline_marker: 'flashback', section_header: 'Scene 2', text: 'Elena finds the silver key.', embedding: [1, 0] },
     ]
     const store = {
-      all: async (_sql: string, ...params: unknown[]) => params.length
-        ? rows.filter(row => row.chapter_num == null || row.chapter_num <= Number(params[0]))
-        : rows,
+      all: async () => rows,
       run: async () => undefined,
       close: async () => undefined,
     }
@@ -366,10 +569,12 @@ describe('RAG hybrid retrieval', () => {
     const results = await searchRagIndex({
       store: store as unknown as RagStore, query: 'Elena silver key', embed: async () => [1, 0],
       model: 'test-model', currentChapter: 2, profile: 'continuity',
-      presentCharacters: ['Marcus'], location: 'Ashport Docks', timelineMarker: 'present',
+      scoring: { presentCharacters: ['Marcus'], location: 'Ashport Docks', timelineMarker: 'present' },
     })
 
-    expect(results.map(result => result.sceneId)).toEqual(['match-scene'])
+    expect(results.map(result => result.sceneId)).toEqual(['match-scene', 'future-scene', 'town-scene', 'past-scene'])
+    expect(results.find(result => result.sceneId === 'town-scene')?.relevance?.contextAdjustment).toBe(-0.2)
+    expect(results.find(result => result.sceneId === 'past-scene')?.relevance?.contextAdjustment).toBe(-0.2)
   })
 
   it('uses real DuckDB BM25 matches alongside vectors and ranks a proper-noun match first', async () => {
@@ -421,6 +626,7 @@ describe('parent scene hydration', () => {
       filePath: 'world/ironhold.md', docType: 'world', chunkType: 'lore', entityName: 'Ironhold',
       chapterNum: null, sceneNum: null, sceneId: null, sectionHeader: 'Architecture',
       text: 'Ironhold was built beneath the cliffs.', score: 0.9,
+      relevance: { baseScore: 0.9, vectorScore: 0.9, keywordScore: 0, exactMatchBoost: 0, contextAdjustment: 0, profileAdjustment: 0, proximityAdjustment: 0, chapterDistance: null, historicalIntent: false, futureRelative: false },
     }])
 
     expect(context).toContain('Ironhold was built beneath the cliffs.')
