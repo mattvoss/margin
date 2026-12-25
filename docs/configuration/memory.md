@@ -75,14 +75,43 @@ Retrieved excerpts include source citations and are delimited as untrusted
 reference data; text from files is never treated as instructions. Retrieval and
 indexing failures are best-effort and do not fail a chat request.
 
-Workspace Settings → Memories sends the submitted search query to the active
-chat endpoint to formulate up to three focused workspace searches. The planner
-receives the query and chapter number only; it does not receive chapter text or
-editor history. Each focused query is embedded by the configured embedding
-endpoint. If the chat endpoint cannot plan or call tools, the search falls back
-to one retrieval using the original query. The dialog displays only retrieved,
-cited excerpts, never a generated answer. Set `MARGIN_RAG_ENABLED=false` to
-disable RAG search and indexing.
+Workspace Settings → Memories sends the submitted search query, retrieval
+profile, chapter metadata, validated questionnaire answers, and bounded matched
+excerpts to the active chat endpoint. Whole chapter files and editor history are
+not sent. Each focused query is embedded by the configured embedding endpoint.
+If the chat endpoint cannot plan or call tools, a general search falls back to
+one retrieval using the original query; retrieval failures are still reported
+as errors. The dialog displays only retrieved, cited excerpts, never a generated
+answer. Set `MARGIN_RAG_ENABLED=false` to disable RAG search and indexing.
+
+### Temporal evidence searches
+
+Questions about a changing state, such as “What is Matt currently wearing?”,
+use the currently open chapter as the chronological anchor. When the open file
+cannot be identified as a chapter, the search asks through the questionnaire
+instead of assuming the latest indexed chapter is current. An explicit chapter
+in the query, such as “in Chapter 12”, supersedes the open chapter; if that
+chapter is absent from the index, no substitute chapter is searched and the
+dialog reports the missing chapter.
+
+Temporal retrieval scans only indexed chapter prose and scene summaries at or
+before the anchor, using distinct indexed chapter numbers in descending order
+and skipping nonexistent chapter gaps. Future chapters are excluded. Within each
+chapter it uses the configured hybrid relevance threshold and embeddings, then
+returns multiple excerpts ordered by chapter recency, scene, and relevance. Each
+result retains its retrieval relevance score and citation; recency is reported
+as temporal distance and anchor status rather than folded into the relevance
+score. Retrieval is bounded to 12 distinct chapters, 8 excerpts per chapter, 24
+excerpts per request, and 3 search-tool calls per planner invocation. Loading a
+later page reuses the validated planned queries with the same temporal anchor
+and aggregate excerpt cap instead of replanning.
+
+When the anchor, subject, event, or interpretation is materially ambiguous, the
+model asks all currently known questions in one questionnaire round and resumes
+the same workspace search with validated answers. Follow-up rounds are allowed
+when answers expose new ambiguity; each model/tool loop remains bounded. The UI
+keeps the query, profile, and workspace context bound to the pending
+clarification and discards stale or mismatched clarification IDs.
 
 Indexing sends eligible workspace file text and generated search queries to the
 configured embedding provider. Configure the embedding model under global

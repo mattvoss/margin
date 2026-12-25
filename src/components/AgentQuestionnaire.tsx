@@ -18,6 +18,9 @@ interface AgentQuestionnaireProps {
   open: boolean
   mode: AgentQuestionnaireMode
   disabled?: boolean
+  title?: string
+  triggerLabel?: string
+  submitLabel?: string
   onOpenChange: (open: boolean) => void
   onAnswer: (questionId: string, answer: string) => void
   onSubmit: () => void
@@ -30,6 +33,9 @@ export function AgentQuestionnaire({
   open,
   mode,
   disabled = false,
+  title = 'A few details will help refine this',
+  triggerLabel = 'Answer questions',
+  submitLabel: submitLabelOverride,
   onOpenChange,
   onAnswer,
   onSubmit,
@@ -40,18 +46,18 @@ export function AgentQuestionnaire({
   const answer = question ? answers[question.id] ?? '' : ''
   const isOther = answer === 'other' || answer.startsWith('other:')
   const allComplete = questions.length > 0 && questions.every((item) => isAgentAnswerComplete(answers[item.id]))
-  const submitLabel = mode === 'write' ? 'Continue writing' : mode === 'edit' ? 'Refine edit' : mode === 'planner' || mode === 'planner_draft' ? 'Continue planning' : 'Send answers'
+  const submitLabel = submitLabelOverride ?? (mode === 'write' ? 'Continue writing' : mode === 'edit' ? 'Refine edit' : mode === 'planner' || mode === 'planner_draft' ? 'Continue planning' : 'Send answers')
 
   if (!questions.length) return null
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger render={<Button type="button" variant="outline" size="sm" disabled={disabled} />}>
-        Answer questions
+        {triggerLabel}
       </PopoverTrigger>
       <PopoverContent side="top" align="start" sideOffset={8} className="w-[min(340px,calc(100vw-2rem))] gap-3 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-left text-[var(--text)]">
         <div>
-          <div className="text-[12px] font-semibold">A few details will help refine this</div>
+          <div className="text-[12px] font-semibold">{title}</div>
           <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">Question {index + 1} of {questions.length}</div>
         </div>
         {question && (
