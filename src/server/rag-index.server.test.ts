@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { classifyDocument, currentChapterNumber, deleteRagDocument, DEFAULT_AGENT_RAG_PAGE_SIZE, DEFAULT_SEARCH_PAGE_SIZE, formatRagContext, formatRagScenes, hydrateRagScenes, listRagChunks, MAX_SEARCH_PAGE_SIZE, openRagStore, paginateRagResults, parseWorkspaceDocument, parseWorkspaceIndexDocument, ragDatabasePath, searchRagIndex, syncWorkspaceIndex, type RagStore } from './rag-index.server'
+import { describe, expect, it, vi } from 'vitest'
+import { classifyDocument, currentChapterNumber, deleteRagDocument, DEFAULT_AGENT_RAG_PAGE_SIZE, DEFAULT_SEARCH_PAGE_SIZE, formatRagContext, formatRagScenes, hydrateRagScenes, listRagChunks, MAX_SEARCH_PAGE_SIZE, MAX_TEMPORAL_CHAPTERS, MAX_TEMPORAL_RESULTS, MAX_TEMPORAL_RESULTS_PER_CHAPTER, openRagStore, paginateRagResults, parseWorkspaceDocument, parseWorkspaceIndexDocument, ragDatabasePath, searchRagIndex, searchTemporalRagEvidence, syncWorkspaceIndex, type RagStore } from './rag-index.server'
 import { listIndexableTextFiles, readRagExclusions, setRagExclusion } from './storage.server'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -307,6 +307,103 @@ describe('RAG hybrid retrieval', () => {
     })
 
     expect(results.map(result => result.sceneId)).toEqual(['relevant-scene'])
+  })
+
+  it('can limit chapter evidence searches to a specified chapter using a supplied query vector', async () => {
+    const rows = [
+      { chunk_id: 'chapter-12-hit', file_path: 'chapters/chapter-12.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Chapter 12', chapter_num: 12, scene_num: 2, scene_id: 'chapter-12-scene-2', section_header: 'Scene 2', text: 'Matt wears the grey coat.', embedding: [1, 0] },
+      { chunk_id: 'chapter-11-hit', file_path: 'chapters/chapter-11.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Chapter 11', chapter_num: 11, scene_num: 1, scene_id: 'chapter-11-scene-1', section_header: 'Scene 1', text: 'Matt wears the brown coat.', embedding: [1, 0] },
+      { chunk_id: 'chapter-13-future', file_path: 'chapters/chapter-13.md', doc_type: 'chapter', chunk_type: 'prose', entity_name: 'Chapter 13', chapter_num: 13, scene_num: 1, scene_id: 'chapter-13-scene-1', section_header: 'Scene 1', text: 'Matt wears the black coat.', embedding: [1, 0] },
+    ]
+    const sqlCalls: Array<{ sql: string; params: unknown[] }> = []
+    const store = {
+      all: async (sql: string, ...params: unknown[]) => {
+        sqlCalls.push({ sql, params })
+
+        return sql.includes('FROM rag_chunks') && !sql.includes('match_bm25')
+          ? rows.filter(row => row.chapter_num === Number(params[0]))
+          : []
+      },
+      run: async () => undefined,
+      close: async () => undefined,
+    }
+    const embed = vi.fn(async () => [0, 1])
+
+    const results = await searchRagIndex({
+      store: store as unknown as RagStore,
+      query: 'Matt clothing',
+      embed,
+      queryVector: [1, 0],
+      model: 'test-model',
+      currentChapter: 16,
+      chapterNumber: 12,
+      temporalSearch: true,
+      scoring: { minimumScore: 0 },
+    })
+
+    expect(results.map(result => result.chapterNum)).toEqual([12])
+    expect(results[0]?.relevance.vectorScore).toBe(1)
+    expect(results[0]?.score).toBe(results[0]?.relevance.baseScore + results[0]?.relevance.proximityAdjustment + results[0]?.relevance.profileAdjustment + results[0]?.relevance.contextAdjustment)
+    expect(embed).not.toHaveBeenCalled()
+    expect(sqlCalls.some(call => call.sql.includes('chapter_num = ?') && call.params[0] === 12)).toBe(true)
+  })
+
+  it('searches the current chapter and prior indexed chapters in chronology order without mixing recency into relevance', async () => {
+    const workspaceDir = await mkdtemp(join(tmpdir(), 'margin-rag-temporal-'))
+    const config = {
+      enabled: true,
+      databasePath: undefined,
+      embeddingUrl: 'http://embedding.test/v1',
+      embeddingApiKey: undefined,
+      embeddingModel: 'test-model',
+      topK: 5,
+      minimumScore: 0.4,
+      maxPromptChars: 1000,
+    }
+    const databasePath = ragDatabasePath(config, workspaceDir)
+    const store = await openRagStore(databasePath)
+
+    try {
+      await store.run(`INSERT INTO rag_chunks
+        (chunk_id, file_path, doc_type, entity_name, chapter_num, scene_num, scene_id, chunk_type, section_header, text, embedding)
+        VALUES
+        ('c16-low', 'chapters/chapter-16.md', 'chapter', 'Chapter 16', 16, 2, 'chapter-16-scene-2', 'prose', 'Scene 2', 'Matt wears the grey coat.', CAST('[0.6,0.8]' AS DOUBLE[])),
+        ('c15-high', 'chapters/chapter-15.md', 'chapter', 'Chapter 15', 15, 3, 'chapter-15-scene-3', 'prose', 'Scene 3', 'Matt changes into a red coat.', CAST('[1,0]' AS DOUBLE[])),
+        ('c14-threshold', 'chapters/chapter-14.md', 'chapter', 'Chapter 14', 14, 1, 'chapter-14-scene-1', 'prose', 'Scene 1', 'Unrelated weather event.', CAST('[0.42,0.9075]' AS DOUBLE[])),
+        ('c12-older', 'chapters/chapter-12.md', 'chapter', 'Chapter 12', 12, 1, 'chapter-12-scene-1', 'prose', 'Scene 1', 'Matt owns a blue coat.', CAST('[1,0]' AS DOUBLE[])),
+        ('c17-future', 'chapters/chapter-17.md', 'chapter', 'Chapter 17', 17, 1, 'chapter-17-scene-1', 'prose', 'Scene 1', 'Matt wears a black coat.', CAST('[1,0]' AS DOUBLE[]))`)
+
+      const results = await searchTemporalRagEvidence({
+        workspaceDir,
+        config,
+        query: 'Matt clothing',
+        queryVector: [1, 0],
+        anchorChapter: 16,
+      })
+
+      expect(results.map(result => result.chapterNum)).toEqual([16, 15, 14, 12])
+      expect(results.map(result => result.isAnchorChapter)).toEqual([true, false, false, false])
+      expect(results.map(result => result.temporalDistance)).toEqual([0, 1, 2, 4])
+      expect(results[0]?.relevance.vectorScore).toBeCloseTo(0.6)
+      expect(results[0]?.score).toBeCloseTo(
+        (results[0]?.relevance.baseScore ?? 0)
+          + (results[0]?.relevance.proximityAdjustment ?? 0)
+          + (results[0]?.relevance.profileAdjustment ?? 0)
+          + (results[0]?.relevance.contextAdjustment ?? 0),
+      )
+      expect(results[0]?.relevance.proximityAdjustment).toBe(0)
+      expect(results[1]?.score).toBeGreaterThan(results[0]?.score ?? 0)
+      expect(results.some(result => result.chapterNum === 17)).toBe(false)
+    } finally {
+      await store.close()
+      await rm(workspaceDir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps temporal retrieval chapter and result budgets bounded', () => {
+    expect(MAX_TEMPORAL_CHAPTERS).toBe(12)
+    expect(MAX_TEMPORAL_RESULTS_PER_CHAPTER).toBe(8)
+    expect(MAX_TEMPORAL_RESULTS).toBe(24)
   })
 
   it('keeps lore and story in separate result lanes without excluding future chapters', async () => {

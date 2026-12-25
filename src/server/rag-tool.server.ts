@@ -1,7 +1,7 @@
 import { tool } from 'ai'
 import { z } from 'zod'
 import { createRagEmbedder, type RagConfig } from './rag-config.server'
-import { formatRagContext, paginateRagResults, ragDatabasePath, searchRagIndex, withRagStore, type RagRetrievalProfile, type RagSearchResult } from './rag-index.server'
+import { formatRagContext, paginateRagResults, ragDatabasePath, searchRagIndex, searchTemporalRagEvidence, withRagStore, type RagRetrievalProfile, type RagSearchResult } from './rag-index.server'
 
 export type RagToolSearchResult =
   | { available: true; results: RagSearchResult[]; totalResults: number; nextOffset: number | null; context: string; note: string }
@@ -18,6 +18,39 @@ export interface RagToolContext {
   config: RagConfig
   currentChapter: number | null
   profile?: RagRetrievalProfile
+  embeddingQueryVector?: number[]
+}
+
+export async function embedWorkspaceQuery(
+  config: RagConfig,
+  query: string,
+  abortSignal?: AbortSignal,
+): Promise<number[]> {
+  return createRagEmbedder(config, fetch, abortSignal)(query)
+}
+
+export async function searchTemporalWorkspaceRag(input: {
+  context: RagToolContext
+  query: string
+  anchorChapter: number
+  chapterNumber?: number
+  queryVector?: number[]
+  abortSignal?: AbortSignal
+}): Promise<RagSearchResult[]> {
+  return searchTemporalRagEvidence({
+    workspaceDir: input.context.workspaceDir,
+    config: input.context.config,
+    query: input.query,
+    queryVector: input.queryVector ?? input.context.embeddingQueryVector ?? await embedWorkspaceQuery(
+      input.context.config,
+      input.query,
+      input.abortSignal,
+    ),
+    anchorChapter: input.anchorChapter,
+    chapterNumber: input.chapterNumber,
+    profile: input.context.profile,
+    abortSignal: input.abortSignal,
+  })
 }
 
 export function createSearchRagTool(

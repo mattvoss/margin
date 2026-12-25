@@ -113,6 +113,8 @@ export interface RagSearchResult {
   sectionHeader: string | null
   text: string
   score: number
+  temporalDistance?: number | null
+  isAnchorChapter?: boolean
   relevance: {
     baseScore: number
     vectorScore: number
@@ -136,12 +138,20 @@ export interface RagSearchPage {
 export const DEFAULT_AGENT_RAG_PAGE_SIZE = 8
 export const DEFAULT_SEARCH_PAGE_SIZE = 20
 export const MAX_SEARCH_PAGE_SIZE = 50
+export const MAX_TEMPORAL_CHAPTERS = 12
+export const MAX_TEMPORAL_RESULTS_PER_CHAPTER = 8
+export const MAX_TEMPORAL_RESULTS = 24
 
 export interface RagSearchScoreOptions {
   minimumScore?: number
   presentCharacters?: string[]
   location?: string | null
   timelineMarker?: string | null
+}
+
+export interface TemporalRagEvidenceResult extends RagSearchResult {
+  temporalDistance: number
+  isAnchorChapter: boolean
 }
 
 export interface RagSceneResult extends Omit<ParsedScene, 'sceneId'> {
@@ -968,25 +978,33 @@ export async function searchRagIndex(input: {
   embed: RagEmbedder
   model: string
   currentChapter: number | null
+  chapterNumber?: number
+  chapterLimit?: number
+  queryVector?: number[]
+  temporalSearch?: boolean
   profile?: RagRetrievalProfile
   scoring?: RagSearchScoreOptions
 }): Promise<RagSearchResult[]> {
   const query = input.query.trim()
   if (!query) return []
-  const queryVector = await input.embed(query)
+  const queryVector = input.queryVector ?? await input.embed(query)
   validateVector(queryVector)
+  const chapterFilter = input.chapterNumber == null ? '' : ' WHERE chapter_num = ?'
+  const chapterParams = input.chapterNumber == null ? [] : [input.chapterNumber]
   const rows = await input.store.all<Record<string, unknown>>(
-    'SELECT chunk_id, file_path, doc_type, chunk_type, entity_name, chapter_num, scene_num, scene_id, pov_character, characters_present, location, timeline_marker, section_header, text, embedding FROM rag_chunks',
+    `SELECT chunk_id, file_path, doc_type, chunk_type, entity_name, chapter_num, scene_num, scene_id, pov_character, characters_present, location, timeline_marker, section_header, text, embedding FROM rag_chunks${chapterFilter}`,
+    ...chapterParams,
   )
   const lexicalRows = await (async () => {
     try {
       await input.store.run('LOAD fts')
       const results = await input.store.all<{ chunk_id: string; score: number | null }>(
         `SELECT chunk_id, score FROM (
-           SELECT chunk_id, fts_main_rag_chunks.match_bm25(chunk_id, ?, fields := 'text') AS score
-           FROM rag_chunks
-         ) ranked WHERE score IS NOT NULL ORDER BY score DESC`,
+            SELECT chunk_id, fts_main_rag_chunks.match_bm25(chunk_id, ?, fields := 'text') AS score
+            FROM rag_chunks${chapterFilter}
+          ) ranked WHERE score IS NOT NULL ORDER BY score DESC`,
         query,
+        ...chapterParams,
       )
 
       return results
@@ -1026,7 +1044,7 @@ export async function searchRagIndex(input: {
     const docType = String(row.doc_type) as DocumentType
     const historicalIntent = hasHistoricalIntent(query)
     const chapterNum = row.chapter_num == null ? null : Number(row.chapter_num)
-    const proximity = chunkType === 'prose' || chunkType === 'scene_summary'
+    const proximity = !input.temporalSearch && (chunkType === 'prose' || chunkType === 'scene_summary')
       ? proximityAdjustment(chapterNum, input.currentChapter, historicalIntent)
       : currentChapterContext(chapterNum, input.currentChapter)
     const contextAdjustment = contextScoreAdjustment({
@@ -1053,6 +1071,14 @@ export async function searchRagIndex(input: {
       sectionHeader: row.section_header == null ? null : String(row.section_header),
       text,
       score: Number.isFinite(score) ? score : 0,
+      ...(input.temporalSearch
+        ? {
+          temporalDistance: chapterNum == null || input.currentChapter == null
+            ? null
+            : Math.max(0, input.currentChapter - chapterNum),
+          isAnchorChapter: chapterNum != null && chapterNum === input.currentChapter,
+        }
+        : {}),
       vectorRank,
       vectorScore,
       charactersPresent,
@@ -1089,8 +1115,83 @@ export async function searchRagIndex(input: {
     sectionHeader: result.sectionHeader,
     text: result.text,
     score: result.score,
+    ...(result.temporalDistance !== undefined ? { temporalDistance: result.temporalDistance } : {}),
+    ...(result.isAnchorChapter !== undefined ? { isAnchorChapter: result.isAnchorChapter } : {}),
     relevance: result.relevance,
   }))
+}
+
+export async function searchTemporalRagEvidence(input: {
+  workspaceDir: string
+  config: RagConfig
+  query: string
+  queryVector: number[]
+  anchorChapter: number
+  profile?: RagRetrievalProfile
+  maxChapters?: number
+  perChapterLimit?: number
+  maxResults?: number
+  chapterNumber?: number
+  chapterLimit?: number
+  abortSignal?: AbortSignal
+}): Promise<TemporalRagEvidenceResult[]> {
+  const maxChapters = Math.min(MAX_TEMPORAL_CHAPTERS, Math.max(1, input.maxChapters ?? MAX_TEMPORAL_CHAPTERS))
+  const perChapterLimit = Math.min(MAX_TEMPORAL_RESULTS_PER_CHAPTER, Math.max(1, input.perChapterLimit ?? MAX_TEMPORAL_RESULTS_PER_CHAPTER))
+  const maxResults = Math.min(MAX_TEMPORAL_RESULTS, Math.max(1, input.maxResults ?? MAX_TEMPORAL_RESULTS))
+
+  if (input.anchorChapter < 1 || !Number.isInteger(input.anchorChapter)) {
+    throw new Error('Temporal workspace search requires a positive chapter anchor.')
+  }
+
+  return withRagStore(ragDatabasePath(input.config, input.workspaceDir), async store => {
+    const chapterRows = input.chapterNumber == null
+      ? await store.all<{ chapter_num: number }>(
+        `SELECT DISTINCT chapter_num FROM rag_chunks
+         WHERE chapter_num IS NOT NULL AND chapter_num <= ?
+           AND (doc_type = 'chapter' OR chunk_type = 'scene_summary')
+         ORDER BY chapter_num DESC LIMIT ?`,
+        input.anchorChapter,
+        maxChapters,
+      )
+      : input.chapterNumber <= input.anchorChapter
+        ? [{ chapter_num: input.chapterNumber }]
+        : []
+    const chapterNumbers = chapterRows.map(row => Number(row.chapter_num))
+    const chapterResults: TemporalRagEvidenceResult[] = []
+
+    for (const chapterNumber of chapterNumbers) {
+      if (input.abortSignal?.aborted) throw new DOMException('Aborted', 'AbortError')
+
+      const results = await searchRagIndex({
+        store,
+        query: input.query,
+        embed: async () => input.queryVector,
+        queryVector: input.queryVector,
+        model: input.config.embeddingModel ?? '',
+        currentChapter: input.anchorChapter,
+        chapterNumber,
+        chapterLimit: input.chapterLimit ?? perChapterLimit,
+        temporalSearch: true,
+        profile: input.profile ?? 'general',
+        scoring: { minimumScore: input.config.minimumScore },
+      })
+      if (input.abortSignal?.aborted) throw new DOMException('Aborted', 'AbortError')
+      chapterResults.push(...results.slice(0, perChapterLimit).map(result => ({
+        ...result,
+        temporalDistance: input.anchorChapter - chapterNumber,
+        isAnchorChapter: chapterNumber === input.anchorChapter,
+      })))
+
+      if (chapterResults.length >= maxResults) break
+    }
+
+    return chapterResults
+      .sort((left, right) => right.chapterNum! - left.chapterNum!
+        || right.score - left.score
+        || (left.sceneNum ?? 0) - (right.sceneNum ?? 0)
+        || left.filePath.localeCompare(right.filePath))
+      .slice(0, maxResults)
+  })
 }
 
 export async function hydrateRagScenes(store: RagStore, sceneIds: string[], maxChars = 12_000): Promise<RagSceneResult[]> {
