@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { listHarnesses } from '../server/harness.server'
+import { listHarnesses, type HarnessOverrides } from '../server/harness.server'
 import { requestSettings } from '../server/storage.server'
 import { json } from '../server/http.server'
 
@@ -8,7 +8,7 @@ export const Route = createFileRoute('/api/harnesses')({
     handlers: {
       GET: async ({ request }) => {
         const settings = await requestSettings(request)
-        const list = await listHarnesses({ harnesses: settings.harnesses as any })
+        const list = await listHarnesses({ harnesses: settings.harnesses as unknown as HarnessOverrides | undefined })
         return json({
           harnesses: list.map((h) => ({
             id: h.id,
