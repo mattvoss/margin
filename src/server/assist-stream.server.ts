@@ -326,7 +326,24 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
         const clarificationAnswers: Record<string, string> | undefined = submittedAnswers
           ? Object.fromEntries(Object.entries(submittedAnswers).map(([key, value]) => [key, Array.isArray(value) ? value.join(', ') : value]))
           : undefined
-        const resolvedCurrentChapter = currentChapterNumber(currentChapterPath, content)
+        let resolvedCurrentChapter = currentChapterNumber(currentChapterPath, content)
+        if (resolvedCurrentChapter == null) {
+          try {
+            const state = await readCharacterState(ws)
+            const description = `${state.current_state?.location ?? ''} ${state.current_state?.description ?? ''}`.trim()
+            const match = description.match(/(?:chapter[-_ ]?|@chapters\/chapter[-_]? )(\d+)/i)
+            if (match) {
+              const num = Number(match[1])
+              if (Number.isSafeInteger(num) && num > 0) resolvedCurrentChapter = num
+            } else if (state.source_path) {
+              try {
+                const srcContent = await readWorkspaceFile(state.source_path, ws).catch(() => null)
+                const srcChapter = currentChapterNumber(state.source_path, srcContent)
+                if (srcChapter != null) resolvedCurrentChapter = srcChapter
+              } catch {}
+            }
+          } catch {}
+        }
 
           return {
             workspaceDir: ws,

@@ -2,6 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { err, json, readJson } from '../server/http.server'
 import { createRagEmbedder, ragConfig } from '../server/rag-config.server'
 import { readWorkspaceFile, requestSettings, requestWorkspaceDir } from '../server/storage.server'
+import { readCharacterState } from '../server/characters.server'
 import { currentChapterNumber, DEFAULT_AGENT_RAG_PAGE_SIZE, DEFAULT_SEARCH_PAGE_SIZE, formatRagContext, getRagStatus, MAX_SEARCH_PAGE_SIZE, ragDatabasePath, searchRagIndex, withRagStore, type RagRetrievalProfile } from '../server/rag-index.server'
 import { searchTemporalWorkspaceRag, searchWorkspaceRag } from '../server/rag-tool.server'
 import { createRagQueryPlannerModel, extractTemporalEvidenceIntent, paginateAgenticRagResults, runTemporalSearchAgent, searchAgenticRagPage, searchWithQueryAgent } from '../server/rag-search-agent.server'
@@ -55,7 +56,25 @@ export const Route = createFileRoute('/api/rag/search')({
     if (chapterPath) {
       try { chapterContent = await readWorkspaceFile(chapterPath, workspace) } catch { chapterPath = null }
     }
-    const currentChapter = currentChapterNumber(chapterPath, chapterContent)
+    let currentChapter = currentChapterNumber(chapterPath, chapterContent)
+    if (currentChapter == null) {
+      try {
+        const state = await readCharacterState(workspace)
+        const description = `${state.current_state?.location ?? ''} ${state.current_state?.description ?? ''}`.trim()
+        const match = description.match(/(?:chapter[-_ ]?|@chapters\/chapter[-_]? )(\d+)/i)
+        if (match) {
+          const num = Number(match[1])
+          if (Number.isSafeInteger(num) && num > 0) currentChapter = num
+        } else if (state.source_path) {
+          // Fallback to the chapter last scanned for the current state
+          try {
+            const srcContent = await readWorkspaceFile(state.source_path, workspace).catch(() => null)
+            const srcChapter = currentChapterNumber(state.source_path, srcContent)
+            if (srcChapter != null) currentChapter = srcChapter
+          } catch {}
+        }
+      } catch {}
+    }
     const profile = retrievalProfile(body.profile)
     const requestedLimit = typeof body.limit === 'number' && Number.isInteger(body.limit) ? body.limit : DEFAULT_SEARCH_PAGE_SIZE
     const requestedOffset = typeof body.offset === 'number' && Number.isInteger(body.offset) ? body.offset : 0
