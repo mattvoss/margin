@@ -100,7 +100,7 @@ export function createScenePlannerAgent(input: {
         availableFiles: [...allowedFiles.values()],
         readFile: input.readFile,
       }),
-      ...(input.rag ? { search_workspace_memory: createSearchRagTool(input.rag) } : {}),
+      ...(input.rag ? { search_workspace_memory: createSearchRagTool(input.rag, input.endpoint) } : {}),
     },
     stopWhen: [hasToolCall('ask_user'), hasToolCall('proceed_after_clarification'), isStepCount(input.rag ? 20 : 16)],
     temperature: 0.7,
@@ -122,7 +122,7 @@ export function createSceneDraftingAgent(input: {
     ].join('\n\n'),
     tools: {
       ...clarificationTools,
-      ...(input.rag ? { search_workspace_memory: createSearchRagTool(input.rag) } : {}),
+      ...(input.rag ? { search_workspace_memory: createSearchRagTool(input.rag, input.endpoint) } : {}),
     },
     stopWhen: [hasToolCall('ask_user'), hasToolCall('proceed_after_clarification'), isStepCount(input.rag ? 12 : 2)],
     temperature: 0.8,
