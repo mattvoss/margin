@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   requestSettings: vi.fn(),
   requestWorkspaceDir: vi.fn(),
   currentChapterNumber: vi.fn(),
+  resolveAnchorChapter: vi.fn(),
   DEFAULT_AGENT_RAG_PAGE_SIZE: 8,
   MAX_SEARCH_PAGE_SIZE: 50,
   MAX_TEMPORAL_RESULTS: 24,
@@ -53,6 +54,7 @@ vi.mock('./storage.server', () => ({
 
 vi.mock('./rag-index.server', () => ({
   currentChapterNumber: mocks.currentChapterNumber,
+  resolveAnchorChapter: mocks.resolveAnchorChapter,
   DEFAULT_AGENT_RAG_PAGE_SIZE: 8,
   DEFAULT_SEARCH_PAGE_SIZE: 20,
   formatRagContext: mocks.formatRagContext,
@@ -143,7 +145,7 @@ describe('workspace RAG search route', () => {
         active: { url: 'http://chat.test/v1', model: 'chat-model', api_key: 'chat-key', embedding_model: 'embed-model' },
       },
     })
-    mocks.currentChapterNumber.mockReturnValue(4)
+    mocks.resolveAnchorChapter.mockResolvedValue({ chapter: 4, path: 'chapters/chapter-4.md', source: 'active' })
     mocks.resolveTemporalSearchIntent.mockImplementation((query: string, chapter: number | null) => ({
       mode: /currently|right now/i.test(query) ? 'current_state' : 'general',
       anchorChapter: chapter,
@@ -296,7 +298,7 @@ describe('workspace RAG search route', () => {
   })
 
   it('asks for an anchor and performs no search when current-state intent has no open chapter', async () => {
-    mocks.currentChapterNumber.mockReturnValue(null)
+    mocks.resolveAnchorChapter.mockResolvedValue({ chapter: null, path: null, source: 'none' })
     mocks.resolveTemporalSearchIntent.mockReturnValue({ mode: 'current_state', anchorChapter: null })
     mocks.temporalAgentResult = { results: [], queries: [], clarification: [{
       id: 'temporal-anchor', question: 'Which chapter should I treat as current?', options: ['Chapter 1', 'Chapter 2'],
@@ -402,7 +404,7 @@ describe('workspace RAG search route', () => {
     mocks.resolveTemporalSearchIntent.mockReturnValue({ mode: 'current_state', anchorChapter: null })
     mocks.getPendingTemporalSearch.mockReturnValue(resumed)
     mocks.takePendingTemporalSearch.mockReturnValue(resumed)
-    mocks.currentChapterNumber.mockReturnValue(null)
+    mocks.resolveAnchorChapter.mockResolvedValue({ chapter: null, path: null, source: 'none' })
     mocks.withRagStore.mockImplementation(async (_path: string, callback: (store: object) => Promise<unknown>) => {
       const stored = await callback({ all: async () => [{ chapter_num: 16 }] })
       return stored

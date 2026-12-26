@@ -3,6 +3,7 @@ import { CheckCircle2, ChevronDown, ChevronRight, RefreshCw, Search, FileText, T
 import { API_BASE, apiFetch } from '../../lib/api'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useEditorStore } from '../../stores/editorStore'
+import { useCharactersStore } from '../../stores/charactersStore'
 import { confirmDialog } from '../../stores/dialogStore'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -274,6 +275,7 @@ export function WorkspaceIndexDialog({ onClose }: { onClose: () => void }) {
         body: JSON.stringify({
           query: requestedQuery,
           currentChapterPath: state.currentFilePath,
+          last_focused_chapter_path: useCharactersStore.getState().lastFocusedChapterPath(useSettingsStore.getState().selectedWorkspaceDir()),
           profile: continuationProfile,
           offset,
           limit: 20,

@@ -96,6 +96,8 @@ export interface SimpleAssistRequest {
   active_filename: string | null
   /** Workspace-relative path of the currently open file, when known. */
   active_file_path?: string | null
+  /** Workspace-relative path of the last chapter this workspace focused. */
+  last_focused_chapter_path?: string | null
   /** Approved plan passed to the separate scene-drafting agent. */
   draft_plan?: string | null
   skip_planner: boolean
@@ -134,6 +136,7 @@ export function normalizeSimpleAssistRequest(input: Record<string, unknown>): Si
     available_files: arr(input.available_files),
     active_filename: str(input.active_filename) ?? null,
     active_file_path: str(input.active_file_path) ?? null,
+    last_focused_chapter_path: str(input.last_focused_chapter_path) ?? null,
     draft_plan: str(input.draft_plan) ?? null,
     skip_planner: input.skip_planner === true,
     harness: typeof input.harness === 'string' ? input.harness : 'api',

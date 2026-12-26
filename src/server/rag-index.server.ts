@@ -605,9 +605,9 @@ export function parseWorkspaceIndexDocument(path: string, content: string): Pars
   const headingEntity = docType === 'character' ? body.match(/^#\s+(.+?)\s*#*\s*$/m)?.[1] : undefined
   const entityName = data.title?.trim() || headingEntity || titleFrom(path, data)
   const chapterRaw = data.chapter_num ?? data.chapter ?? data.chapter_number
-  const pathChapter = basename(path).match(/(?:chapter[-_ ]?)(\d+)/i)?.[1]
-    ?? path.match(/(?:^|\/)(\d+)[-_ ]/)
-  const chapterCandidate = chapterRaw ? Number.parseInt(chapterRaw, 10) : Number(pathChapter?.[1])
+  const pathMatch = basename(path).match(/(?:chapter[-_ ]?)(\d+)/i) ?? path.match(/(?:^|\/)(\d+)[-_ ]/)
+  const pathChapter = pathMatch?.[1]
+  const chapterCandidate = chapterRaw ? Number.parseInt(chapterRaw, 10) : Number(pathChapter ?? '')
   const hasChapterMetadata = docType === 'chapter' || chunkType === 'scene_summary'
   const chapterNum = hasChapterMetadata && Number.isFinite(chapterCandidate) && chapterCandidate > 0 ? chapterCandidate : null
   const povCharacter = data.pov ?? data.pov_character ?? null
@@ -1294,6 +1294,71 @@ export function currentChapterNumber(path: string | null, content: string | null
     if (fromName) return Number(fromName)
   }
   return null
+}
+
+export type AnchorChapterSource = 'active' | 'last-focused' | 'current-state' | 'none'
+
+export interface AnchorChapterResolution {
+  chapter: number | null
+  path: string | null
+  source: AnchorChapterSource
+}
+
+/** Chapter numbers referenced in the current-state location/description. */
+export function chapterNumbersFromCurrentState(
+  currentState: { location?: string | null; description?: string | null } | undefined | null,
+): number[] {
+  if (!currentState) return []
+  const text = `${currentState.location ?? ''} ${currentState.description ?? ''}`.trim()
+  const numbers: number[] = []
+  const pattern = /(?:chapter[-_ ]?|@chapters\/chapter[-_]? )(\d+)/gi
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(text)) !== null) {
+    const num = Number(match[1])
+    if (Number.isSafeInteger(num) && num > 0) numbers.push(num)
+  }
+  return numbers
+}
+
+/**
+ * Resolve the anchoring chapter for a request. Order:
+ * 1. Active editor chapter (from the open file path/content).
+ * 2. Last-focused chapter (the chapter the workspace last focused).
+ * 3. An unambiguous chapter reference in the current state.
+ *
+ * A failed saved-file read must not override a clearly identifiable active
+ * chapter. Conflicting current-state references (more than one distinct
+ * chapter) resolve to null rather than guessing at the first or newest match.
+ */
+export async function resolveAnchorChapter(input: {
+  activeChapterPath: string | null
+  activeChapterContent: string | null
+  lastFocusedChapterPath: string | null
+  lastFocusedChapterContent: string | null
+  currentState: { current_state?: { location?: string | null; description?: string | null } } | null
+}): Promise<AnchorChapterResolution> {
+  const { activeChapterPath, activeChapterContent, lastFocusedChapterPath, lastFocusedChapterContent, currentState } = input
+
+  if (activeChapterPath) {
+    const activeChapter = currentChapterNumber(activeChapterPath, activeChapterContent)
+    if (activeChapter != null) {
+      return { chapter: activeChapter, path: activeChapterPath, source: 'active' }
+    }
+  }
+
+  if (lastFocusedChapterPath) {
+    const lastFocusedChapter = currentChapterNumber(lastFocusedChapterPath, lastFocusedChapterContent)
+    if (lastFocusedChapter != null) {
+      return { chapter: lastFocusedChapter, path: lastFocusedChapterPath, source: 'last-focused' }
+    }
+  }
+
+  const distinct = [...new Set(chapterNumbersFromCurrentState(currentState?.current_state))]
+  if (distinct.length === 1) {
+    return { chapter: distinct[0], path: null, source: 'current-state' }
+  }
+
+  return { chapter: null, path: null, source: 'none' }
 }
 
 export function formatRagContext(results: RagSearchResult[], maxChars = 8000): string {

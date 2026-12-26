@@ -53,6 +53,7 @@ interface CharactersState {
   setDialogOpen: (open: boolean) => void
   setEditing: (editing: boolean) => void
   rememberChapter: (workspaceDir: string | null | undefined, path: string) => void
+  lastFocusedChapterPath: (workspaceDir: string | null | undefined) => string | null
   updateCharacter: (id: string, updates: Partial<CharacterDraft>) => Promise<void>
   updateCurrentState: (currentState: { location: string; description: string }) => Promise<void>
   createCharacter: (character: CharacterDraft) => Promise<void>
@@ -214,6 +215,11 @@ export const useCharactersStore = create<CharactersState>()(
             },
           },
         }))
+      },
+
+      lastFocusedChapterPath: (workspaceDir) => {
+        const key = workspaceStorageKey(workspaceDir)
+        return get().lastChapterByWorkspace[key]?.path ?? null
       },
 
       updateCharacter: async (id, updates) => {

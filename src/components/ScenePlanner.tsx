@@ -592,6 +592,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
       const activeFilename = state.currentFilePath
         ? state.currentFilePath.split('/').pop()
         : undefined
+      const lastFocusedChapterPath = useCharactersStore.getState().lastFocusedChapterPath(useSettingsStore.getState().selectedWorkspaceDir())
       const body: Record<string, unknown> = {
         content: state.content,
         message: text,
@@ -610,6 +611,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
         available_files: mentionFiles,
         active_filename: activeFilename,
         active_file_path: state.currentFilePath,
+        last_focused_chapter_path: lastFocusedChapterPath,
         cursor_paragraph_text: cursorParagraph() || null,
         skip_planner: true,
         ...((retryClarification ?? clarification)

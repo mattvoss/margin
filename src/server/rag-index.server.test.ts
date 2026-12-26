@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { classifyDocument, currentChapterNumber, deleteRagDocument, DEFAULT_AGENT_RAG_PAGE_SIZE, DEFAULT_SEARCH_PAGE_SIZE, formatRagContext, formatRagScenes, hydrateRagScenes, listRagChunks, MAX_SEARCH_PAGE_SIZE, MAX_TEMPORAL_CHAPTERS, MAX_TEMPORAL_RESULTS, MAX_TEMPORAL_RESULTS_PER_CHAPTER, openRagStore, paginateRagResults, parseWorkspaceDocument, parseWorkspaceIndexDocument, ragDatabasePath, searchRagIndex, searchTemporalRagEvidence, syncWorkspaceIndex, type RagStore } from './rag-index.server'
+import { chapterNumbersFromCurrentState, classifyDocument, currentChapterNumber, deleteRagDocument, DEFAULT_AGENT_RAG_PAGE_SIZE, DEFAULT_SEARCH_PAGE_SIZE, formatRagContext, formatRagScenes, hydrateRagScenes, listRagChunks, MAX_SEARCH_PAGE_SIZE, MAX_TEMPORAL_CHAPTERS, MAX_TEMPORAL_RESULTS, MAX_TEMPORAL_RESULTS_PER_CHAPTER, openRagStore, paginateRagResults, parseWorkspaceDocument, parseWorkspaceIndexDocument, ragDatabasePath, resolveAnchorChapter, searchRagIndex, searchTemporalRagEvidence, syncWorkspaceIndex, type RagStore } from './rag-index.server'
 import { listIndexableTextFiles, readRagExclusions, setRagExclusion } from './storage.server'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -86,6 +86,87 @@ Second scene.`)
     expect(currentChapterNumber('chapters/03-arrival.md', '# Arrival')).toBe(3)
     expect(currentChapterNumber('chapters/3_arrival.md', '# Arrival')).toBe(3)
     expect(currentChapterNumber('chapters/arrival.md', '# Arrival')).toBeNull()
+  })
+
+  it('reads multi-digit chapter numbers from chapter-NN filenames', () => {
+    // Guards the chapter-16 -> 6 regression: the capture group must be parsed whole,
+    // not indexed character-by-character.
+    expect(currentChapterNumber('chapters/chapter-16.md', '# Chapter 16')).toBe(16)
+    expect(currentChapterNumber('chapters/chapter-4.md', '# Chapter')).toBe(4)
+    expect(currentChapterNumber('chapters/chapter-100.md', '# Chapter 100')).toBe(100)
+  })
+
+  it('prefers the active editor chapter over every fallback', async () => {
+    const resolution = await resolveAnchorChapter({
+      activeChapterPath: 'chapters/chapter-16.md',
+      activeChapterContent: '# Chapter 16',
+      lastFocusedChapterPath: 'chapters/chapter-06.md',
+      lastFocusedChapterContent: '# Chapter 6',
+      currentState: { current_state: { location: 'Chapter 6', description: 'The docks.' } },
+    })
+    expect(resolution).toEqual({ chapter: 16, path: 'chapters/chapter-16.md', source: 'active' })
+  })
+
+  it('falls back to the last-focused chapter when the editor is not a chapter', async () => {
+    const resolution = await resolveAnchorChapter({
+      activeChapterPath: 'characters/active.md',
+      activeChapterContent: '# Cast',
+      lastFocusedChapterPath: 'chapters/chapter-16.md',
+      lastFocusedChapterContent: '# Chapter 16',
+      currentState: { current_state: { location: '', description: '' } },
+    })
+    expect(resolution).toEqual({ chapter: 16, path: 'chapters/chapter-16.md', source: 'last-focused' })
+  })
+
+  it('does not let a failed last-focused read override a valid active chapter', async () => {
+    const resolution = await resolveAnchorChapter({
+      activeChapterPath: 'chapters/chapter-16.md',
+      activeChapterContent: '# Chapter 16',
+      lastFocusedChapterPath: 'chapters/chapter-06.md',
+      lastFocusedChapterContent: null,
+      currentState: { current_state: { location: '', description: '' } },
+    })
+    expect(resolution).toEqual({ chapter: 16, path: 'chapters/chapter-16.md', source: 'active' })
+  })
+
+  it('uses a single unambiguous current-state chapter reference as the last fallback', async () => {
+    const resolution = await resolveAnchorChapter({
+      activeChapterPath: 'characters/active.md',
+      activeChapterContent: '# Cast',
+      lastFocusedChapterPath: null,
+      lastFocusedChapterContent: null,
+      currentState: { current_state: { location: 'The docks', description: 'Matt waits in Chapter 6.' } },
+    })
+    expect(resolution).toEqual({ chapter: 6, path: null, source: 'current-state' })
+  })
+
+  it('treats conflicting current-state chapter references as unresolved', async () => {
+    const resolution = await resolveAnchorChapter({
+      activeChapterPath: null,
+      activeChapterContent: null,
+      lastFocusedChapterPath: null,
+      lastFocusedChapterContent: null,
+      currentState: { current_state: { location: 'Chapter 6', description: 'Later in Chapter 16.' } },
+    })
+    expect(resolution).toEqual({ chapter: null, path: null, source: 'none' })
+  })
+
+  it('returns no anchor when nothing identifies a chapter', async () => {
+    const resolution = await resolveAnchorChapter({
+      activeChapterPath: 'characters/active.md',
+      activeChapterContent: '# Cast',
+      lastFocusedChapterPath: null,
+      lastFocusedChapterContent: null,
+      currentState: { current_state: { location: '', description: '' } },
+    })
+    expect(resolution).toEqual({ chapter: null, path: null, source: 'none' })
+  })
+
+  it('extracts chapter numbers referenced in the current state', () => {
+    expect(chapterNumbersFromCurrentState({ location: '', description: '' })).toEqual([])
+    expect(chapterNumbersFromCurrentState({ location: 'Chapter 6', description: 'The docks.' })).toEqual([6])
+    expect(chapterNumbersFromCurrentState({ location: '', description: '@chapters/chapter-16.md' })).toEqual([16])
+    expect(chapterNumbersFromCurrentState(undefined)).toEqual([])
   })
 
   it('formats retrieved excerpts as cited, untrusted reference material', () => {

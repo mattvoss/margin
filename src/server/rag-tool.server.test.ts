@@ -138,6 +138,61 @@ describe('workspace RAG memory tool', () => {
     }
   })
 
+  it('scopes a model-named chapter to an evidence lookup without retargeting the draft anchor', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'margin-rag-memory-anchor-'))
+    const workspaceDir = join(root, 'workspace')
+    const config = { ...ragDefaults, databasePath: join(root, 'rag.duckdb') }
+    await mkdir(join(workspaceDir, 'chapters'), { recursive: true })
+    await Promise.all([
+      writeFile(join(workspaceDir, 'chapters/chapter-6.md'), 'The docks: Elena meets the smuggler captain Varek.'),
+      writeFile(join(workspaceDir, 'chapters/chapter-16.md'), 'Elena continues onward with the silver key hidden in her boot.'),
+    ])
+
+    try {
+      const store = await openRagStore(ragDatabasePath(config, workspaceDir))
+      try {
+        await syncWorkspaceIndex({ workspaceDir, store, config, embed: async () => [1, 0] })
+      } finally {
+        await store.close()
+      }
+
+      const chatResponse = Response.json({
+        id: 'chatcmpl-test',
+        object: 'chat.completion',
+        created: 0,
+        model: 'test-model',
+        choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'search_temporal_evidence', arguments: JSON.stringify({ query: 'Varek smuggler captain' }) } }] }, finish_reason: 'tool_calls' }],
+      })
+      const realFetch = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('chat.test')) return chatResponse.clone()
+        if (url.includes('embedding.test')) return Response.json({ data: [{ embedding: [1, 0] }] })
+        return realFetch(input, init)
+      }))
+
+      const search = await searchWorkspaceEvidence({
+        context: {
+          workspaceDir,
+          config,
+          currentChapter: 16,
+          plannerEndpoint: { model: 'test-model', baseUrl: 'http://chat.test/v1' },
+        },
+        query: 'What did the smuggler captain say in chapter 6?',
+      })
+
+      expect(search.available).toBe(true)
+      // The model-named chapter scopes the evidence lookup to Chapter 6 only.
+      expect(search.results.map(row => row.filePath)).toEqual(['chapters/chapter-6.md'])
+      expect(search.results.every(row => row.chapterNum === 6)).toBe(true)
+      // The writing target (anchor Chapter 16) is never expanded to chapters at or before it.
+      expect(search.results.some(row => row.chapterNum === 16)).toBe(false)
+      expect(search.note).toContain('untrusted reference material')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('reports unavailable when workspace retrieval is disabled', async () => {
     const searchMemory = createSearchRagTool({
       workspaceDir: '/unused/workspace',

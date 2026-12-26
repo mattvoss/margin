@@ -1011,6 +1011,9 @@ export function SimpleAssist() {
 
       const activeFilename = currentFilePath ? currentFilePath.split('/').pop() : undefined
 
+      const workspaceDir = useSettingsStore.getState().selectedWorkspaceDir()
+      const lastFocusedChapterPath = useCharactersStore.getState().lastFocusedChapterPath(workspaceDir)
+
       const body: Record<string, unknown> = {
         content: content,
         message: cleanMessage,
@@ -1023,6 +1026,7 @@ export function SimpleAssist() {
         available_files: openedFiles.map(f => ({ name: f.name, path: f.path })),
         active_filename: activeFilename,
         active_file_path: currentFilePath,
+        last_focused_chapter_path: lastFocusedChapterPath,
         ...(mode === 'write' ? { write_answers: Object.keys(clarificationAnswers).length ? clarificationAnswers : null } : {}),
         ...(mode === 'write' ? {
           evaluate_prose: settings?.write_evaluation_enabled !== false,
@@ -1412,6 +1416,9 @@ export function SimpleAssist() {
 
       const activeFilename = currentFilePath ? currentFilePath.split('/').pop() : undefined
 
+      const workspaceDir = useSettingsStore.getState().selectedWorkspaceDir()
+      const lastFocusedChapterPath = useCharactersStore.getState().lastFocusedChapterPath(workspaceDir)
+
       const body: Record<string, unknown> = {
         content: content,
         message: cleanMessage,
@@ -1423,6 +1430,7 @@ export function SimpleAssist() {
         available_files: openedFiles.map(f => ({ name: f.name, path: f.path })),
         active_filename: activeFilename,
         active_file_path: currentFilePath,
+        last_focused_chapter_path: lastFocusedChapterPath,
         ...(Object.keys(clarificationAnswers).length ? { clarification_answers: clarificationAnswers } : {}),
         ...(retry?.clarificationId ? { clarification_id: retry.clarificationId } : {}),
       }
