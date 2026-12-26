@@ -321,7 +321,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           if (!config.enabled || !config.embeddingUrl || !config.embeddingModel) return undefined
 
           const content = currentChapterPath ? await readWorkspaceFile(currentChapterPath, ws).catch(() => null) : null
-        const searchClient = endpointOverride ?? loadLlmConfig(settings as never, payload.endpoint_id)
+        const searchClient = endpointOverride ?? loadLlmConfig(settings, payload.endpoint_id)
         const submittedAnswers = payload.clarification_answers ?? payload.write_answers
         const clarificationAnswers: Record<string, string> | undefined = submittedAnswers
           ? Object.fromEntries(Object.entries(submittedAnswers).map(([key, value]) => [key, Array.isArray(value) ? value.join(', ') : value]))
@@ -767,7 +767,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           return
         }
 
-        const client = loadLlmConfig(settings as never, payload.endpoint_id)
+        const client = loadLlmConfig(settings, payload.endpoint_id)
 
         // An explicit @subagent mention targets one configured writing
         // specialist directly; it must not silently fall through to the normal

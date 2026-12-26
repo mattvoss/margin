@@ -737,12 +737,13 @@ export interface LlmSettingsLike {
  * scripts) keep working without stored settings.
  */
 export function loadLlmConfig(
-  settings?: LlmSettingsLike | null,
+  settings?: Record<string, unknown> | null,
   endpointId?: string | null,
 ): LLMClient {
-  const requested = endpointId ? settings?.endpoints?.[endpointId] : undefined;
-  const epId = requested ? endpointId : settings?.active_endpoint;
-  const ep = (epId && settings?.endpoints?.[epId]) || undefined;
+  const s = settings as unknown as LlmSettingsLike;
+  const requested = endpointId ? s?.endpoints?.[endpointId] : undefined;
+  const epId = requested ? endpointId : s?.active_endpoint;
+  const ep = (epId && s?.endpoints?.[epId]) || undefined;
   if (ep) {
     const tags = Array.isArray(ep.custom_thinking_tags) ? ep.custom_thinking_tags : [];
     return new LLMClient({
