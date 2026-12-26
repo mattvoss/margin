@@ -31,7 +31,8 @@ export interface ComposerOutput {
   text: string
   refPaths: string[]
   subagent: string | null
-  selection: ComposerSelection | null
+  /** Every editor-selection cue ("@selection" chip) currently in the input. */
+  selections: ComposerSelection[]
 }
 
 export interface ComposerMentionAttributes {

@@ -198,7 +198,7 @@ describe('restorePromptMentions', () => {
 
   it('restores a selection token as a selection chip when metadata is available', () => {
     const selection = { text: 'Selected passage', from: 4, to: 20 }
-    expect(restorePromptMentions('@selection(16 ch) revise this', [], [], selection)).toEqual([
+    expect(restorePromptMentions('@selection(16 ch) revise this', [], [], [selection])).toEqual([
       { type: 'selection', selection },
       { type: 'text', value: ' revise this' },
     ])
@@ -206,9 +206,33 @@ describe('restorePromptMentions', () => {
 
   it('restores a stored selection even when its plain-text marker is missing', () => {
     const selection = { text: 'Selected passage', from: 0, to: 16 }
-    expect(restorePromptMentions('revise this', [], [], selection)).toEqual([
+    expect(restorePromptMentions('revise this', [], [], [selection])).toEqual([
       { type: 'selection', selection },
       { type: 'text', value: ' revise this' },
+    ])
+  })
+
+  it('keeps each cue distinct when several selection tokens are restored', () => {
+    const first = { text: 'First passage', from: 0, to: 13 }
+    const second = { text: 'Second passage', from: 20, to: 34 }
+    expect(
+      restorePromptMentions('@selection(13 ch) compare @selection(14 ch) closely', [], [], [first, second]),
+    ).toEqual([
+      { type: 'selection', selection: first },
+      { type: 'text', value: ' compare ' },
+      { type: 'selection', selection: second },
+      { type: 'text', value: ' closely' },
+    ])
+  })
+
+  it('prepends multiple stored cues when their markers are missing', () => {
+    const first = { text: 'First passage', from: 0, to: 5 }
+    const second = { text: 'Second passage', from: 10, to: 20 }
+    expect(restorePromptMentions('compare these', [], [], [first, second])).toEqual([
+      { type: 'selection', selection: first },
+      { type: 'text', value: ' ' },
+      { type: 'selection', selection: second },
+      { type: 'text', value: ' compare these' },
     ])
   })
 })

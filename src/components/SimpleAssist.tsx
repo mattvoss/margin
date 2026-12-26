@@ -29,7 +29,7 @@ import { rankMentionCandidates, type ReferenceFile } from '../lib/fileMentions'
 import { PLANNER_MENTION_SUBAGENTS } from '../lib/scenePlannerMentions'
 import { workspacePayload } from '../lib/workspace'
 import { TiptapComposer, type TiptapComposerHandle } from './Composer/TiptapComposer'
-import type { ComposerMention, ComposerOutput } from './Composer/types'
+import type { ComposerMention, ComposerOutput, ComposerSelection } from './Composer/types'
 import { promptSegmentsToTiptapContent } from './Composer/serialization'
 import {
   activePostProcessPreset,
@@ -156,7 +156,7 @@ type AssistQuestion = AgentQuestion
 interface AssistQuestionnaireRequest {
   message: string
   refPaths: string[]
-  selection: { text: string; from: number; to: number } | null
+  selections: ComposerSelection[]
   clarificationId?: string | null
 }
 
@@ -270,22 +270,26 @@ export function SimpleAssist() {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [copiedResponseId, setCopiedResponseId] = useState<string | null>(null)
-  const activePromptSelectionRef = useRef<{ text: string; from: number; to: number } | null>(null)
+  const activePromptSelectionRef = useRef<ComposerSelection[] | null>(null)
 
   const copyPromptText = async (
     textToCopy: string,
     id: string,
-    options: { refFiles?: MentionTarget[]; selection?: { text: string; from: number; to: number } | null } = {},
+    options: { refFiles?: MentionTarget[]; selections?: ComposerSelection[] } = {},
   ) => {
     try {
       const payload = createPromptClipboardPayload({
         text: textToCopy,
         refFiles: options.refFiles,
-        selection: options.selection,
+        selections: options.selections ?? [],
       })
       const encoded = encodePromptClipboardPayload(payload)
-      const clipboardText = options.selection && !textToCopy.includes('@selection(')
-        ? `@selection(${formatCharacterCount(options.selection.text.length)}) ${textToCopy}`
+      // Re-add an "@selection(N ch)" marker per cue so a pasted multi-cue prompt
+      // rebuilds every chip (single-cue prompts keep the original one-marker form).
+      const selectionMarkers = (options.selections ?? [])
+        .map((s) => `@selection(${formatCharacterCount(s.text.length)})`)
+      const clipboardText = selectionMarkers.length && !textToCopy.includes('@selection(')
+        ? `${selectionMarkers.join(' ')} ${textToCopy}`
         : textToCopy
       if (typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
         try {
@@ -312,10 +316,10 @@ export function SimpleAssist() {
   const handleCopyPrompt = async (log: SimpleLogEntry) => {
     const text = log.instruction || log.user_prompt || cleanUserPrompt(log)
     const refFiles = (log.ref_files ?? []).filter((file) => file.name && file.path)
-    const selection = log.selected_text
-      ? { text: log.selected_text, from: 0, to: 0 }
-      : null
-    await copyPromptText(text, log.id, { refFiles, selection })
+    const selections = log.selected_text
+      ? [{ text: log.selected_text, from: 0, to: 0 }]
+      : []
+    await copyPromptText(text, log.id, { refFiles, selections })
   }
 
   const handleCopyResponse = async (log: SimpleLogEntry) => {
@@ -571,7 +575,7 @@ export function SimpleAssist() {
 
   const [workspaceMentionFiles, setWorkspaceMentionFiles] = useState<ReferenceFile[]>([])
 
-  const [composerOutput, setComposerOutput] = useState<ComposerOutput>({ text: '', refPaths: [], subagent: null, selection: null })
+  const [composerOutput, setComposerOutput] = useState<ComposerOutput>({ text: '', refPaths: [], subagent: null, selections: [] })
   const inputRef = useRef<TiptapComposerHandle>(null)
   const insertedPendingSelectionRef = useRef<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -608,7 +612,7 @@ export function SimpleAssist() {
   const restorePromptToInput = (
     textToUse: string,
     attached: MentionTarget[],
-    selection: { text: string; from: number; to: number } | null = null,
+    selections: ComposerSelection[] = [],
   ) => {
     try {
       // Attached references win over workspace files: they preserve the exact
@@ -618,7 +622,7 @@ export function SimpleAssist() {
         path: file.path,
       }))
 
-      const segments = restorePromptMentions(textToUse, attached, workspaceFiles, selection)
+      const segments = restorePromptMentions(textToUse, attached, workspaceFiles, selections)
       inputRef.current?.setContent(promptSegmentsToTiptapContent(segments))
       inputRef.current?.focus()
       setInstructionText(textToUse)
@@ -637,7 +641,7 @@ export function SimpleAssist() {
     restorePromptToInput(
       log.instruction || log.user_prompt || cleanUserPrompt(log),
       attached,
-      log.selected_text ? { text: log.selected_text, from: 0, to: 0 } : null,
+      log.selected_text ? [{ text: log.selected_text, from: 0, to: 0 }] : [],
     )
   }
 
@@ -646,7 +650,7 @@ export function SimpleAssist() {
     restorePromptToInput(
       activeInstruction,
       activeRefFiles.map((file) => ({ name: file.name, path: file.path })),
-      activePromptSelectionRef.current,
+      activePromptSelectionRef.current ?? [],
     )
   }
 
@@ -955,12 +959,16 @@ export function SimpleAssist() {
     if (!activeEditor || activeEditor.isDestroyed || !activeEditor.view || !activeEditor.state) return
     const currentInstruction = retry?.message ?? composerOutput.text
     const refPaths = retry?.refPaths ?? composerOutput.refPaths
-    const domSelection = retry ? retry.selection : composerOutput.selection
+    const domSelections = retry ? retry.selections : composerOutput.selections
     if (!currentInstruction) return
 
-    const selectionInfo = domSelection
-    const localHasSelection = !!selectionInfo
-    const selectionText = selectionInfo ? selectionInfo.text : ''
+    const localHasSelection = domSelections.length > 0
+    // Multiple editor-selection cues travel as one `selected_text` payload:
+    // the backend treats it as context, so joining passages keeps every cue.
+    const selectionText = domSelections.map((s) => s.text).join('\n\n')
+    // With several cues there is no single edited region; the harness review
+    // highlight/reconciliation anchors on the first cue.
+    const primarySelection = domSelections[0] ?? null
     setIsWorking(true)
     setIsPlanning(true)
     setIsGenerating(false)
@@ -976,7 +984,7 @@ export function SimpleAssist() {
     }
     setActiveToolRows([])
     setActiveInstruction(currentInstruction)
-    activePromptSelectionRef.current = domSelection
+    activePromptSelectionRef.current = domSelections
     const currentRefFiles = Array.from(new Set(refPaths))
       .map(path => openedFiles.find(f => f.path === path))
       .filter((f): f is FileEntry => !!f)
@@ -1059,8 +1067,8 @@ export function SimpleAssist() {
         }
       }
 
-      const startPos = localHasSelection && selectionInfo ? selectionInfo.from : anchorPosition
-      let currentEndPos = localHasSelection && selectionInfo ? selectionInfo.to : anchorPosition
+      const startPos = localHasSelection && primarySelection ? primarySelection.from : anchorPosition
+      let currentEndPos = localHasSelection && primarySelection ? primarySelection.to : anchorPosition
       let isStreaming = false
       let characterTracked = false
       const workspaceAtStart = useSettingsStore.getState().selectedWorkspaceDir()
@@ -1132,7 +1140,7 @@ export function SimpleAssist() {
             receiveQuestionnaire(data, mode === 'write' ? 'write' : 'edit', {
               message: currentInstruction,
               refPaths,
-              selection: domSelection,
+              selections: domSelections,
             })
           } else if (status === 'write_stage_started') {
             setIsPlanning(true)
@@ -1280,7 +1288,7 @@ export function SimpleAssist() {
                 if (review) {
                   setAiPendingEdit({
                     previousContent,
-                    selectionRange: localHasSelection && selectionInfo ? { from: selectionInfo.from, to: selectionInfo.to } : null,
+                    selectionRange: localHasSelection && primarySelection ? { from: primarySelection.from, to: primarySelection.to } : null,
                     highlightFrom: startPos
                   })
                 } else {
@@ -1375,12 +1383,13 @@ export function SimpleAssist() {
     if (!editor) return
     const currentInstruction = retry?.message ?? composerOutput.text
     const refPaths = retry?.refPaths ?? composerOutput.refPaths
-    const domSelection = retry ? retry.selection : composerOutput.selection
+    const domSelections = retry ? retry.selections : composerOutput.selections
     if (!currentInstruction) return
 
-    const selectionInfo = domSelection
-    const localHasSelection = !!selectionInfo
-    const selectionText = selectionInfo ? selectionInfo.text : ''
+    const localHasSelection = domSelections.length > 0
+    // Multiple editor-selection cues travel as one `selected_text` payload;
+    // chat treats it as context, so joining passages keeps every cue.
+    const selectionText = domSelections.map((s) => s.text).join('\n\n')
 
     setIsWorking(true)
     setIsPlanning(true)
@@ -1391,7 +1400,7 @@ export function SimpleAssist() {
     dispatchAssistRun({ type: 'run_started', mode: 'chat', runId: activeSessionId, model: settings?.active_endpoint ? settings.endpoints[settings.active_endpoint]?.model : undefined })
     setActiveToolRows([])
     setActiveInstruction(currentInstruction)
-    activePromptSelectionRef.current = domSelection
+    activePromptSelectionRef.current = domSelections
     const currentRefFiles = Array.from(new Set(refPaths))
       .map(path => openedFiles.find(f => f.path === path))
       .filter((f): f is FileEntry => !!f)
@@ -1461,7 +1470,7 @@ export function SimpleAssist() {
             receiveQuestionnaire(data, 'chat', {
               message: currentInstruction,
               refPaths,
-              selection: domSelection,
+              selections: domSelections,
             })
           } else if (status === 'post_processing_pass_done') {
             if (data.result_status === 'failed') {
@@ -1592,13 +1601,19 @@ export function SimpleAssist() {
     }
     const selectionKey = `${pendingEditSelection.from}:${pendingEditSelection.to}:${pendingEditSelection.text}`
     if (insertedPendingSelectionRef.current === selectionKey) return
-    if (composerOutput.selection?.from === pendingEditSelection.from) {
+    // Skip a cue already represented in the input so re-selecting the same
+    // passage doesn't stack duplicate "@selection" chips. Any other passage
+    // is added alongside the existing ones (multiple cues).
+    const alreadyInserted = composerOutput.selections.some(
+      (s) => s.from === pendingEditSelection.from && s.to === pendingEditSelection.to,
+    )
+    if (alreadyInserted) {
       insertedPendingSelectionRef.current = selectionKey
       return
     }
     inputRef.current?.insertSelection(pendingEditSelection)
     insertedPendingSelectionRef.current = selectionKey
-  }, [pendingEditSelection, composerOutput.selection])
+  }, [pendingEditSelection, composerOutput.selections])
 
   const hasHistory = filteredLogs.length > 0 || isWorking || assistRun.stageOrder.length > 0 || !!streamingChatText || !!errorText || !!noticeText
 
@@ -1620,10 +1635,10 @@ export function SimpleAssist() {
              onChange={(output) => {
                setComposerOutput(output)
                setInstructionText(output.text)
-               if (pendingEditSelection && !output.selection) setPendingEditSelection(null)
+               if (pendingEditSelection && output.selections.length === 0) setPendingEditSelection(null)
              }}
              onPromptPaste={(payload) => {
-               restorePromptToInput(payload.text, payload.refFiles, payload.selection)
+               restorePromptToInput(payload.text, payload.refFiles, payload.selections)
                return true
              }}
             onSubmit={() => { if (instructionText && !isWorking) void (mode === 'chat' ? handleChat() : handleEdit()) }}
@@ -2450,7 +2465,7 @@ export function SimpleAssist() {
                                   size="icon-sm"
                                    onClick={() => void copyPromptText(activeInstruction, activePromptId, {
                                      refFiles: activeRefFiles.map((file) => ({ name: file.name, path: file.path })),
-                                     selection: activePromptSelectionRef.current,
+                                     selections: activePromptSelectionRef.current ?? [],
                                    })}
                                   aria-label="Copy prompt"
                                 >

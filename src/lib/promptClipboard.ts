@@ -7,19 +7,21 @@ export interface PromptClipboardPayload {
   version: 1
   text: string
   refFiles: MentionTarget[]
-  selection: PromptSelection | null
+  /** Every editor-selection cue, kept in prompt order so a multi-cue prompt
+   *  round-trips instead of collapsing to its last cue. */
+  selections: PromptSelection[]
 }
 
 export function createPromptClipboardPayload(input: {
   text: string
   refFiles?: MentionTarget[]
-  selection?: PromptSelection | null
+  selections?: PromptSelection[]
 }): PromptClipboardPayload {
   return {
     version: PROMPT_CLIPBOARD_VERSION,
     text: input.text,
     refFiles: (input.refFiles ?? []).filter((file) => file.name && file.path),
-    selection: input.selection ?? null,
+    selections: input.selections ?? [],
   }
 }
 
@@ -39,22 +41,27 @@ export function decodePromptClipboardPayload(value: string): PromptClipboardPayl
             && typeof (file as Record<string, unknown>).path === 'string',
         )
       : []
-    const rawSelection = data.selection
-    const selection = rawSelection && typeof rawSelection === 'object'
-      ? rawSelection as Record<string, unknown>
-      : null
-    if (selection && typeof selection.text !== 'string') return null
+    // Accept the current `selections` array, and fall back to a legacy single
+    // `selection` so prompts copied before multi-cue support still paste.
+    const rawSelections = Array.isArray(data.selections)
+      ? data.selections
+      : data.selection !== undefined && data.selection !== null
+        ? [data.selection]
+        : []
+    const selections = rawSelections
+      .filter((s): s is Record<string, unknown> =>
+        !!s && typeof s === 'object' && typeof (s as Record<string, unknown>).text === 'string',
+      )
+      .map((s) => ({
+        text: s.text as string,
+        from: Number(s.from ?? 0),
+        to: Number(s.to ?? 0),
+      }))
     return {
       version: 1,
       text: data.text,
       refFiles,
-      selection: selection
-        ? {
-            text: selection.text as string,
-            from: Number(selection.from ?? 0),
-            to: Number(selection.to ?? 0),
-          }
-        : null,
+      selections,
     }
   } catch {
     return null

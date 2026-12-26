@@ -62,22 +62,28 @@ function buildPromptAliases(targets: MentionTarget[]): MentionAlias[] {
 export function splitPromptMentions(
   text: string,
   targets: MentionTarget[],
-  selection?: PromptSelection | null,
+  selections: PromptSelection[] = [],
 ): PromptSegment[] {
   // Keep the marker long enough to rebuild a structured selection chip when
   // the caller has the selected text. Without metadata, remove the marker.
   const cleaned = text
-    .replace(SELECTION_TOKEN, selection ? SELECTION_MARKER : ' ')
+    .replace(SELECTION_TOKEN, selections.length ? SELECTION_MARKER : ' ')
     .replace(/[ \t]{2,}/g, ' ')
     .trim()
 
+  // Markers are laid down in prompt order, so a running index maps each one
+  // back to its own cue — several "@selection" chips keep distinct ranges
+  // instead of every chip collapsing to the first selection.
+  let selectionIndex = 0
   const appendText = (segments: PromptSegment[], value: string) => {
     if (!value) return
     let start = 0
     let markerIndex = value.indexOf(SELECTION_MARKER)
     while (markerIndex !== -1) {
       if (markerIndex > start) segments.push({ type: 'text', value: value.slice(start, markerIndex) })
-      if (selection) segments.push({ type: 'selection', selection })
+      const cue = selections[selectionIndex]
+      if (cue) segments.push({ type: 'selection', selection: cue })
+      selectionIndex++
       start = markerIndex + SELECTION_MARKER.length
       markerIndex = value.indexOf(SELECTION_MARKER, start)
     }
@@ -126,21 +132,31 @@ export function restorePromptMentions(
   text: string,
   attached: MentionTarget[],
   targets: MentionTarget[] = [],
-  selection?: PromptSelection | null,
+  selections: PromptSelection[] = [],
 ): PromptSegment[] {
-  const segments = splitPromptMentions(text, [...attached, ...targets], selection)
+  const segments = splitPromptMentions(text, [...attached, ...targets], selections)
 
   // Older logs may not contain the marker in `instruction`; preserve their
-  // selection as a chip at the front rather than silently dropping it.
-  if (selection && !segments.some((segment) => segment.type === 'selection')) {
-    segments.unshift({ type: 'selection', selection })
-    if (segments.length > 1 && segments[1]?.type === 'text') {
-      segments[1].value = ` ${segments[1].value}`
-    } else if (segments.length > 1) {
-      segments.splice(1, 0, { type: 'text', value: ' ' })
-    }
+  // selection(s) as chip(s) at the front rather than silently dropping them.
+  if (selections.length && !segments.some((segment) => segment.type === 'selection')) {
+    const withSelections: PromptSegment[] = []
+    selections.forEach((selection, index) => {
+      if (index > 0) withSelections.push({ type: 'text', value: ' ' })
+      withSelections.push({ type: 'selection', selection })
+    })
+    if (segments.length > 0) withSelections.push({ type: 'text', value: ' ' })
+    withSelections.push(...segments)
+    return restoreMissingRefs(withSelections, attached)
   }
 
+  return restoreMissingRefs(segments, attached)
+}
+
+/**
+ * Prepend any attached ref the restored text never tagged, so every file the
+ * prompt referenced survives. Dedupe is by path.
+ */
+function restoreMissingRefs(segments: PromptSegment[], attached: MentionTarget[]): PromptSegment[] {
   const matched = new Set<string>()
   for (const segment of segments) {
     if (segment.type === 'mention') matched.add(segment.target.path)
@@ -155,7 +171,7 @@ export function restorePromptMentions(
     missing.push(ref)
   }
 
-  if (missing.length === 0) return segments
+  if (missing.length === 0) return mergeAdjacentText(segments)
 
   const restored: PromptSegment[] = []
   missing.forEach((target, index) => {
@@ -173,4 +189,19 @@ export function restorePromptMentions(
     }
   }
   return restored
+}
+
+/** Collapse runs of consecutive text segments into one (a prepended cue can
+ *  leave a lone space next to the prompt text). */
+function mergeAdjacentText(segments: PromptSegment[]): PromptSegment[] {
+  const merged: PromptSegment[] = []
+  for (const segment of segments) {
+    const previous = merged[merged.length - 1]
+    if (segment.type === 'text' && previous && previous.type === 'text') {
+      previous.value += segment.value
+    } else {
+      merged.push(segment)
+    }
+  }
+  return merged
 }

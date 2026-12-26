@@ -6,7 +6,7 @@ function mentionText(attrs: Partial<ComposerMentionAttributes>): string {
   return `@${attrs.label || attrs.id}`
 }
 
-function appendNode(node: JSONContent, output: { text: string; refPaths: string[]; subagent: string | null; selection: ComposerSelection | null }) {
+function appendNode(node: JSONContent, output: { text: string; refPaths: string[]; subagent: string | null; selections: ComposerSelection[] }) {
   if (node.type === 'text') {
     output.text += node.text ?? ''
     return
@@ -20,8 +20,10 @@ function appendNode(node: JSONContent, output: { text: string; refPaths: string[
   }
   if (node.type === 'selectionTag') {
     const attrs = node.attrs as Partial<ComposerSelection> | undefined
+    // Each cue keeps its own range/text so several editor selections can ride
+    // along in one message instead of the last one overwriting the rest.
     if (attrs?.text != null) {
-      output.selection = { text: attrs.text, from: Number(attrs.from ?? 0), to: Number(attrs.to ?? 0) }
+      output.selections.push({ text: attrs.text, from: Number(attrs.from ?? 0), to: Number(attrs.to ?? 0) })
       output.text += `@selection(${attrs.text.length.toLocaleString()} ch)`
     }
     return
@@ -31,7 +33,7 @@ function appendNode(node: JSONContent, output: { text: string; refPaths: string[
 }
 
 export function serializeComposerContent(content: JSONContent | null | undefined): ComposerOutput {
-  const output = { text: '', refPaths: [], subagent: null, selection: null } satisfies ComposerOutput
+  const output = { text: '', refPaths: [], subagent: null, selections: [] } satisfies ComposerOutput
   for (const node of content?.content ?? []) appendNode(node, output)
   return { ...output, text: output.text.replace(/\n+$/g, '').trim() }
 }

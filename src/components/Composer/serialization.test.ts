@@ -20,7 +20,7 @@ describe('composer serialization', () => {
       text: 'Review @notes.md with @planner',
       refPaths: ['notes.md'],
       subagent: 'planner',
-      selection: null,
+      selections: [],
     })
   })
 
@@ -36,7 +36,7 @@ describe('composer serialization', () => {
       text: '@selection(10 ch)',
       refPaths: [],
       subagent: null,
-      selection: { text: 'A sentence', from: 3, to: 13 },
+      selections: [{ text: 'A sentence', from: 3, to: 13 }],
     })
   })
 

@@ -280,7 +280,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
   const [replyAgent, setReplyAgent] = useState<'planner' | 'drafter'>('planner')
   const [input, setInput] = useState('')
   const [availableFiles, setAvailableFiles] = useState<ReferenceFile[]>([])
-  const [composerOutput, setComposerOutput] = useState<ComposerOutput>({ text: '', refPaths: [], subagent: null, selection: null })
+  const [composerOutput, setComposerOutput] = useState<ComposerOutput>({ text: '', refPaths: [], subagent: null, selections: [] })
   const [isStreaming, setIsStreaming] = useState(false)
   const [isRestoring, setIsRestoring] = useState(false)
   const [streamingText, setStreamingText] = useState('')
