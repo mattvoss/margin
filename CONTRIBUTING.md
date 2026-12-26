@@ -24,7 +24,7 @@ npm run dev
 API routes live in `src/routes/api.*.ts`; server-only modules live in
 `src/server/`.
 Run the suite with `npm run test` and typecheck with
-`npx tsc --noEmit -p tsconfig.app.json` (all from the repo root).
+`npm run typecheck` (all from the repo root).
 
 ### Code Style
 

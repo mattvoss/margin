@@ -452,7 +452,7 @@ export async function runPostProcessPipeline(
       : timeout
     try {
       const built = await buildPassMessages(pass, text, passContext)
-      client = loadLlmConfig(input.settings as never, pass.endpoint_id)
+      client = loadLlmConfig(input.settings, pass.endpoint_id)
       let raw: string
       let passModel: string | null
       let passFinishReason: string | null

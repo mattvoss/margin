@@ -717,8 +717,9 @@ export interface EndpointEntry {
   api_key?: string;
   model?: string;
   is_thinking?: boolean;
-  custom_thinking_tags?: Array<{ open: string; close: string }>;
+  custom_thinking_tags?: Array<{ open?: string; close?: string }>;
   provider_name?: string;
+  context_window?: number | string;
 }
 
 export interface LlmSettingsLike {
@@ -750,11 +751,11 @@ export function loadLlmConfig(
       apiKey: ep.api_key || undefined,
       isThinking: ep.is_thinking ?? true,
       customOpeningTags: tags
-        .filter((t) => typeof t?.open === 'string')
-        .map((t) => t.open),
+        .filter((t) => typeof t.open === 'string')
+        .map((t) => t.open as string),
       customClosingTags: tags
-        .filter((t) => typeof t?.close === 'string')
-        .map((t) => t.close),
+        .filter((t) => typeof t.close === 'string')
+        .map((t) => t.close as string),
       providerName: ep.provider_name,
     });
   }
