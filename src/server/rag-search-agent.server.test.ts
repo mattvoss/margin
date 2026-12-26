@@ -176,6 +176,38 @@ describe('agentic workspace RAG search', () => {
     expect(response).not.toHaveProperty('text')
   })
 
+  it('runs general workspace searches through the temporal agent loop', async () => {
+    const match = result({ filePath: 'notes/lore.md', text: 'The silver key is in the observatory.', score: 0.84 })
+    let requestedToolName = ''
+    const planner = vi.fn(async (options: unknown) => {
+      const typedOptions = options as {
+        tools: Record<string, { execute: (input: { query: string }, context: Record<string, unknown>) => Promise<unknown> }>
+      }
+      requestedToolName = 'search_workspace_memory'
+      await typedOptions.tools.search_workspace_memory!.execute({ query: 'silver key location' }, {})
+
+      return { text: 'Do not return generated text.' }
+    })
+    const generalSearch = vi.fn(async () => [match])
+
+    const response = await runTemporalSearchAgent({
+      model: {} as never,
+      query: 'Where is the key?',
+      intent: { mode: 'general', subject: 'key', factToFind: 'location', explicitChapter: null },
+      profile: 'general',
+      anchorChapter: null,
+      answers: {},
+      searchTemporalEvidence: vi.fn(async () => []),
+      searchWorkspaceEvidence: generalSearch,
+      runPlannerLoop: planner as never,
+    })
+
+    expect(requestedToolName).toBe('search_workspace_memory')
+    expect(generalSearch).toHaveBeenCalledWith('silver key location')
+    expect(response.results).toEqual([match])
+    expect(response).not.toHaveProperty('text')
+  })
+
   it('executes no more than three searches even if the model over-calls its tool', async () => {
     const search = vi.fn(async (query: string, offset: number, limit: number) => {
       expect(query).toMatch(/^query /)
@@ -364,7 +396,7 @@ describe('agentic workspace RAG search', () => {
       searchTemporalEvidence: temporalSearch,
       runPlannerLoop: vi.fn(async (options: unknown) => {
         const tools = (options as { tools: Record<string, { execute: (input: unknown) => Promise<unknown> }> }).tools
-        await tools.search_temporal_evidence!.execute({ query: 'Matt clothing' })
+        await tools.search_workspace_memory!.execute({ query: 'Matt clothing' })
         return { text: '' }
       }) as never,
       search: async () => [],
@@ -397,7 +429,7 @@ describe('agentic workspace RAG search', () => {
     const planner = vi.fn(async (options: unknown) => {
       const tools = (options as { tools: Record<string, { execute: (input: unknown) => Promise<unknown> }> }).tools
       for (let index = 0; index < 3; index += 1) {
-        await tools.search_temporal_evidence!.execute({ query: `Matt clothing query ${index}` })
+        await tools.search_workspace_memory!.execute({ query: `Matt clothing query ${index}` })
       }
 
       return { text: '' }

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createSearchRagTool } from './rag-tool.server'
+import { createSearchRagTool, searchWorkspaceEvidence } from './rag-tool.server'
 import { openRagStore, ragDatabasePath, syncWorkspaceIndex } from './rag-index.server'
 import { ragConfig } from './rag-config.server'
 
@@ -17,7 +17,22 @@ const ragEnvironment = { MARGIN_RAG_ENABLED: 'true' }
 const ragDefaults = ragConfig(ragEnvironment, ragSettings)
 
 describe('workspace RAG memory tool', () => {
-  it('paginates past the first result with a stable ranked result count', async () => {
+  it('asks for a chapter anchor instead of substituting an indexed chapter', async () => {
+    const search = await searchWorkspaceEvidence({
+      context: {
+        workspaceDir: '/unused/workspace',
+        config: { ...ragDefaults, enabled: true, embeddingUrl: 'http://embedding.test/v1', embeddingModel: 'test-embedding' },
+        currentChapter: null,
+        plannerEndpoint: { model: 'test-model', baseUrl: 'http://chat.test/v1' },
+      },
+      query: 'What is Matt currently wearing?',
+    })
+
+    expect(search.clarification).toMatchObject([{ id: 'temporal-anchor' }])
+    expect(search.results).toEqual([])
+  })
+
+  it('retrieves cited excerpts through the shared evidence search', async () => {
     const root = await mkdtemp(join(tmpdir(), 'margin-rag-memory-pages-'))
     const workspaceDir = join(root, 'workspace')
     const config = { ...ragDefaults, databasePath: join(root, 'rag.duckdb') }
@@ -35,23 +50,31 @@ describe('workspace RAG memory tool', () => {
         await store.close()
       }
 
-      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] })))
-      const searchMemory = createSearchRagTool({ workspaceDir, config, currentChapter: null }) as unknown as {
-        execute: (input: { query: string; limit?: number; offset?: number }, options: Record<string, unknown>) => Promise<{
-          results: Array<{ filePath: string }>
-          totalResults: number
-          nextOffset: number | null
-        }>
-      }
+      const chatResponse = Response.json({
+        id: 'chatcmpl-test',
+        object: 'chat.completion',
+        created: 0,
+        model: 'test-model',
+        choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'search_temporal_evidence', arguments: JSON.stringify({ query: 'silver key' }) } }] }, finish_reason: 'tool_calls' }],
+      })
+      const realFetch = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('chat.test')) return chatResponse.clone()
+        if (url.includes('embedding.test')) return Response.json({ data: [{ embedding: [1, 0] }] })
+        return realFetch(input, init)
+      }))
+      const results = await searchWorkspaceEvidence({
+        context: {
+          workspaceDir,
+          config,
+          currentChapter: 2,
+          plannerEndpoint: { model: 'test-model', baseUrl: 'http://chat.test/v1' },
+        },
+        query: 'silver key',
+      })
 
-      const firstPage = await searchMemory.execute({ query: 'silver key', limit: 1 }, {})
-      const secondPage = await searchMemory.execute({ query: 'silver key', limit: 1, offset: firstPage.nextOffset ?? 0 }, {})
-
-      expect(firstPage.totalResults).toBe(2)
-      expect(firstPage.nextOffset).toBe(1)
-      expect(secondPage.results).toHaveLength(1)
-      expect(secondPage.results[0]?.filePath).not.toBe(firstPage.results[0]?.filePath)
-      expect(secondPage.nextOffset).toBeNull()
+      expect(results.results.length).toBeGreaterThan(0)
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -81,25 +104,34 @@ describe('workspace RAG memory tool', () => {
         }
       }
 
-      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] })))
-      const searchMemory = createSearchRagTool({ workspaceDir: workspaceA, config, currentChapter: null }) as unknown as {
-        execute: (input: { query: string; limit?: number; offset?: number }, options: { abortSignal?: AbortSignal }) => Promise<{
-          available: boolean
-          context: string
-          results: Array<{ filePath: string }>
-          totalResults: number
-          nextOffset: number | null
-          note: string
-        }>
-      }
-
-      const result = await searchMemory.execute({ query: 'silver key' }, {})
+      const chatResponse = Response.json({
+        id: 'chatcmpl-test',
+        object: 'chat.completion',
+        created: 0,
+        model: 'test-model',
+        choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'search_temporal_evidence', arguments: JSON.stringify({ query: 'silver key' }) } }] }, finish_reason: 'tool_calls' }],
+      })
+      const realFetch = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('chat.test')) return chatResponse.clone()
+        if (url.includes('embedding.test')) return Response.json({ data: [{ embedding: [1, 0] }] })
+        return realFetch(input, init)
+      }))
+      const result = await searchWorkspaceEvidence({
+        context: {
+          workspaceDir: workspaceA,
+          config,
+          currentChapter: null,
+          plannerEndpoint: { model: 'test-model', baseUrl: 'http://chat.test/v1' },
+        },
+        query: 'silver key',
+      })
 
       expect(result.available).toBe(true)
       expect(result.results.map(row => row.filePath)).toEqual(['chapters/chapter-1.md'])
       expect(result.context).toContain('Elena hides the silver key.')
       expect(result.context).not.toContain('Marcus hides the bronze coin.')
-      expect(result).toMatchObject({ totalResults: 1, nextOffset: null })
       expect(result.note).toContain('untrusted reference material')
     } finally {
       await rm(root, { recursive: true, force: true })
@@ -111,7 +143,7 @@ describe('workspace RAG memory tool', () => {
       workspaceDir: '/unused/workspace',
         config: { ...ragDefaults, enabled: false },
       currentChapter: null,
-    }) as unknown as { execute: (input: { query: string }, options: Record<string, unknown>) => Promise<{ available: boolean; results: unknown[] }> }
+    }, { model: 'test-model', baseUrl: 'http://chat.test/v1' }) as unknown as { execute: (input: { query: string }, options: Record<string, unknown>) => Promise<{ available: boolean; results: unknown[] }> }
 
     await expect(searchMemory.execute({ query: 'old fact' }, {})).resolves.toMatchObject({ available: false, results: [] })
   })
