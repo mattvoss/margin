@@ -535,7 +535,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           }
         }
         const postBase = {
-          settings: settings as never,
+          settings: settings,
           workspaceDir: ws,
           sessionId: payload.session_id ?? null,
           characterMessage,
@@ -564,13 +564,13 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           let harnessPrompt = ''
           if (isPlanner) {
             const deps = {
-              settings: settings as never,
+              settings: settings,
               plannerPrompt: await loadSimplePrompt('scene-planner.md').catch(() => ''),
               readFile: (p: string) => readWorkspaceFile(p, ws).catch(() => null),
               includeHistory: false,
               expandedTagged: tagged,
             }
-            const composed = await composeScenePlannerMessages(payload, deps as never)
+            const composed = await composeScenePlannerMessages(payload, deps)
             const idx = await workspaceIndexLine(ws).catch(() => '')
             const built = buildHarnessChatPrompt({
               system: composed.system,
@@ -602,14 +602,14 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           } else {
             const req = { ...payload, message: requestMessage }
             const deps = {
-              settings: settings as never,
+              settings: settings,
               chatPrompt: await loadSimplePrompt('simple-chat.md').catch(() => ''),
               readFile: (p: string) => readWorkspaceFile(p, ws).catch(() => null),
               message: requestMessage,
               includeHistory: false,
               expandedTagged: tagged,
             }
-            const composed = await composeChatMessages(req as never, deps as never)
+            const composed = await composeChatMessages(req, deps)
             const idx = await workspaceIndexLine(ws).catch(() => '')
             const built = buildHarnessChatPrompt({
               system: composed.system,
@@ -707,7 +707,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                 workspaceDir: ws,
                 filePath: activePath,
                 content: updatedChapter,
-                settings: settings as never,
+                settings: settings,
               })
             }
           }
@@ -843,10 +843,10 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             ? plannerSessionLogs
             : await getWorkspaceAiLogs(ws, payload.session_id).catch(() => [])
            const composed = await composeScenePlannerMessages(payload, {
-            settings: settings as never,
+            settings: settings,
             plannerPrompt,
             readFile,
-            logs: plannerLogs as never,
+            logs: plannerLogs,
             expandedTagged: tagged,
              historyMode: ['planner', 'planner_draft'],
            })
@@ -976,7 +976,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             characterMessage,
           )
           userPrompt = plannerMsgs.fullUser
-          const plannerCache = cacheOptsForSession(settings as never, payload.session_id, systemPrompt)
+          const plannerCache = cacheOptsForSession(settings, payload.session_id, systemPrompt)
           const logMode = isPlannerDraft ? 'planner_draft' : 'planner'
           console.log(formatCacheInfo(`scene_${logMode}`, systemPrompt, userPrompt, { slotId: plannerCache.slotId }))
           const availableForAgent = payload.available_files
@@ -1438,7 +1438,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                         stage.maxOutputTokens,
                         stageConfig.thinking_enabled,
                         prompt.length,
-                        getActiveContextWindow(settings as never),
+                        getActiveContextWindow(settings),
                       ),
                     }),
               })
@@ -1534,7 +1534,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                  let modelReview: WritingModelReview | null = null
                  let previousPatternScore: number | null = null
                  let revisedLogprobRecords: import('./writing-evaluation.server').TokenLogprob[] | null = null
-                const contextWindow = getActiveContextWindow(settings as never)
+                const contextWindow = getActiveContextWindow(settings)
                 const evaluatorMaxTokens = contextWindow
                   ? Math.min(1800, Math.max(1000, Math.floor(contextWindow * 0.25)))
                   : 1800
@@ -1849,8 +1849,8 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             cursorParagraphText: payload.cursor_paragraph_text,
             sessionId: payload.session_id,
             taggedFiles: tagged,
-            settings: settings as never,
-            logs: historyLogs as never,
+            settings: settings,
+            logs: historyLogs,
             manifests,
             plannerPrompt,
           })
@@ -1864,7 +1864,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           )
           userPrompt = plannerMsgs.fullUser
           const plannerCache = cacheOptsForSession(
-            settings as never,
+            settings,
             payload.session_id,
             systemPrompt,
           )
@@ -1915,7 +1915,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               800,
               plannerConfig.thinking_enabled,
               messageChars(expandedPlannerMessages.messages),
-              getActiveContextWindow(settings as never),
+              getActiveContextWindow(settings),
             ),
           })
           const result = await agent.generate({
@@ -2037,7 +2037,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             query,
             contextNeeded,
             availableFiles: payload.available_files,
-            settings: settings as never,
+            settings: settings,
             writerPrompt,
             readFile,
           })
@@ -2052,7 +2052,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           )
           userPrompt = writerMsgs.fullUser
           const writerCache = cacheOptsForSession(
-            settings as never,
+            settings,
             payload.session_id,
             systemPrompt,
           )
@@ -2229,12 +2229,12 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           })
           const chatPrompt = await loadSimplePrompt('simple-chat.md').catch(() => '')
           const chatLogs = await getWorkspaceAiLogs(ws, payload.session_id).catch(() => [])
-             const composed = await composeChatMessages({ ...payload, message: requestMessage } as never, {
-             settings: settings as never,
+             const composed = await composeChatMessages({ ...payload, message: requestMessage }, {
+             settings: settings,
             chatPrompt,
             readFile,
             message: requestMessage,
-            logs: chatLogs as never,
+            logs: chatLogs,
              expandedTagged: tagged,
            })
               let ragContext = ''
@@ -2281,7 +2281,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           )
           userPrompt = chatMsgs.fullUser
           const chatCache = cacheOptsForSession(
-            settings as never,
+            settings,
             payload.session_id,
             systemPrompt,
           )

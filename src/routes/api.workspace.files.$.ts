@@ -90,7 +90,7 @@ export const Route = createFileRoute('/api/workspace/files/$')({
                 workspaceDir,
                 filePath: rel,
                 content,
-                settings: settings as never,
+                settings: settings,
               })
             })
             .catch((error) => {

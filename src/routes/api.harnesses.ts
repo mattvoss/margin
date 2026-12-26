@@ -8,7 +8,7 @@ export const Route = createFileRoute('/api/harnesses')({
     handlers: {
       GET: async ({ request }) => {
         const settings = await requestSettings(request)
-        const list = await listHarnesses({ harnesses: settings.harnesses } as never)
+        const list = await listHarnesses({ harnesses: settings.harnesses as any })
         return json({
           harnesses: list.map((h) => ({
             id: h.id,

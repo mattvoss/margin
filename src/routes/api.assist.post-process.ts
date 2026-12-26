@@ -92,7 +92,7 @@ export const Route = createFileRoute('/api/assist/post-process')({
             const rules = activeBannedPhraseRules(banned).filter((rule) => bannedRuleIds.includes(rule.id))
             const before = findBannedPhraseMatches(sentence, rules)
             const result = await runBannedPhraseRewrite({
-              settings: settings as never,
+              settings: settings,
               workspaceDir: await requestWorkspaceDir(request),
               sessionId: asString(body.session_id) || null,
               characterMessage: null,

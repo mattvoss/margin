@@ -43,6 +43,7 @@ import { join } from 'node:path'
 import { DATA_ROOT } from './env.server.ts'
 import { primaryPromptsDir, readPrompt } from './prompts.server'
 import { expandMentionedFiles } from './mentions.server'
+import type { AiLogEntry } from './sessions.server'
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -219,18 +220,18 @@ export interface SimpleAssistLogEntry {
   /** Writer/chat output before post-processing, when a pipeline ran. */
   raw_output?: string | null
   /** Post-processing summary: passes, models, usage, snapshots. */
-  post_processing?: Array<Record<string, unknown>> | Record<string, unknown> | null
+  post_processing?: unknown
   instruction: string
   selected_text?: string | null
   text_before?: string | null
   text_after?: string | null
-  ref_files?: Array<Record<string, unknown>> | null
+  ref_files?: unknown
   success: boolean
   prompt_tokens: number
   completion_tokens: number
   total_tokens: number
   thinking_output?: string | null
-  tool_calls?: Array<Record<string, unknown>> | null
+  tool_calls?: unknown
   edit_mode?: string | null
   planner_system_prompt?: string | null
   planner_user_prompt?: string | null
@@ -798,7 +799,7 @@ export function buildChatMessages(
 export function buildPlannerHistory(
   sessionId: string | null | undefined,
   settings: AssistSettings,
-  logs: SimpleAssistLogEntry[] = [],
+  logs: AiLogEntry[] = [],
 ): string {
   if (!sessionId) return ''
   const filtered = logs
@@ -1105,7 +1106,7 @@ export interface ComposeChatDeps {
   chatPrompt: string
   readFile: AssistFileReader
   message?: string
-  logs?: SimpleAssistLogEntry[]
+  logs?: AiLogEntry[]
   includeHistory?: boolean
   /**
    * Precomputed `@mention` expansion (the stream expands once and reuses it).
@@ -1201,7 +1202,7 @@ export interface ComposeScenePlannerDeps {
   /** Loaded scene-planner.md content. */
   plannerPrompt: string
   readFile: AssistFileReader
-  logs?: SimpleAssistLogEntry[]
+  logs?: AiLogEntry[]
   expandedTagged?: string[]
   includeHistory?: boolean
   /** Log mode to rebuild as history (defaults to planner turns). */
