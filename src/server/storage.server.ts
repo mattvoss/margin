@@ -107,6 +107,7 @@ import { CLIENT_ONLY_KEYS, CLIENT_SETTINGS_HEADER } from '../lib/settingsScope';
 import { createDefaultPostProcessing } from '../lib/postProcessing';
 import { createDefaultBannedPhraseSettings } from '../lib/bannedPhrases';
 import { defaultAgentSettings } from '../lib/agents';
+import type { AssistSettings } from './assist.server';
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -536,15 +537,15 @@ export function clientSettingsFromRequest(
 export async function requestSettings(
   request: Request,
   body?: Record<string, unknown>,
-): Promise<Settings> {
+): Promise<AssistSettings> {
   const base = await getSettings();
   const client = clientSettingsFromRequest(request, body);
-  if (!client) return base;
+  if (!client) return base as unknown as AssistSettings;
   const settings: Settings = { ...base };
   for (const key of CLIENT_ONLY_KEYS) {
     if (key in client) (settings as Record<string, unknown>)[key] = client[key];
   }
-  return settings;
+  return settings as unknown as AssistSettings;
 }
 
 /**

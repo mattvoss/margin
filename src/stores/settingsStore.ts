@@ -15,6 +15,7 @@ import type { BannedPhraseSettings } from '../lib/bannedPhrases'
 import type { AgentSettingsByMode } from '../lib/agents'
 
 export interface AppSettings {
+  [key: string]: unknown
   default_mode: string
   default_verbosity: string
   show_thinking_by_default: boolean

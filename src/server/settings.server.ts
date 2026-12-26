@@ -254,7 +254,7 @@ function resolveImageEntry(
  */
 export async function testImageProvider(
   input: TestImageProviderInput,
-  settings?: ImageProviderSettingsLike | null,
+  settings?: Record<string, unknown> | null,
 ): Promise<TestImageProviderResult> {
   const entry = resolveImageEntry(input, settings);
   const provider = (entry.provider ?? 'openai-compatible').trim().toLowerCase();

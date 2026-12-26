@@ -94,7 +94,7 @@ export function normalizeAgentSettings(input: unknown): AgentSettingsByMode {
 }
 
 export function agentSettingsFor(
-  settings: { agents?: unknown },
+  settings: Record<string, unknown>,
   mode: AgentMode,
   id: string,
 ): AgentSettings {
