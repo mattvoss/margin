@@ -5,6 +5,7 @@ import { API_BASE, apiFetch } from '../../lib/api'
 import {
   AGENT_DEFINITIONS,
   agentSettingsFor,
+  defaultAgentSettings,
   type AgentMode,
   type AgentSettings,
   type ThinkingLevel,
@@ -37,7 +38,7 @@ export function AgentsSettings({
   )
 
   const updateAgent = (agentMode: AgentMode, id: string, patch: Partial<AgentSettings>) => {
-    const current = settings.agents ?? {}
+    const current = settings.agents ?? defaultAgentSettings()
     const nextMode = { ...(current[agentMode] ?? {}), [id]: { ...agentSettingsFor(settings, agentMode, id), ...patch } }
     updateSettings({ agents: { ...current, [agentMode]: nextMode } })
   }

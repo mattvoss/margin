@@ -420,7 +420,7 @@ describe("registerPersistedProviders", () => {
     return {
       registered,
       runtime: {
-        providerIds: () => new Set(known),
+        getRegisteredProviderIds: () => known,
         registerProvider: (id: string, config: { apiKey?: string; models: unknown[] }) =>
           registered.push({ id, config }),
         refresh: vi.fn(async () => ({})),

@@ -91,8 +91,8 @@ export const TiptapComposer = forwardRef<TiptapComposerHandle, TiptapComposerPro
           return true
         }
         if (!suggestionOpen.current && (event.key === 'Backspace' || event.key === 'Delete')) {
-          const { from, to, nodeBefore, nodeAfter } = _view.state.selection
-          const deletion = adjacentMentionDeletion({ key: event.key, from, to, nodeBefore, nodeAfter })
+          const { from, to, $from, $to } = _view.state.selection
+          const deletion = adjacentMentionDeletion({ key: event.key, from, to, nodeBefore: $from.nodeBefore, nodeAfter: $to.nodeAfter })
           if (deletion) {
             event.preventDefault()
             _view.dispatch(_view.state.tr.delete(deletion.from, deletion.to))

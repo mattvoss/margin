@@ -78,12 +78,14 @@ export async function registerPersistedProviders(
     if (!store) return;
 
     let registered = false;
+    const registeredProviderIds = new Set(runtime.getRegisteredProviderIds());
     for (const [providerId, entry] of Object.entries(store)) {
-      if (runtime.providerIds().has(providerId)) continue;
+      if (registeredProviderIds.has(providerId)) continue;
       const models = chatModelsFromStore(entry);
       if (models.length === 0) continue;
       try {
-        const key = auth?.[providerId]?.key;
+        const authEntry = auth?.[providerId] as { key?: unknown } | undefined;
+        const key = typeof authEntry?.key === 'string' ? authEntry.key : undefined;
         runtime.registerProvider(providerId, {
           ...(typeof key === "string" && key ? { apiKey: key } : {}),
           models,

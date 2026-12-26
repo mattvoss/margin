@@ -563,7 +563,7 @@ export function ScenePlanner({ open, onOpenChange, harnessList }: ScenePlannerPr
     const fallbackModel = isDrafting
       ? settings.endpoints?.[draftEndpointId!]?.model || draftEndpointId!
       : modelLabel
-    dispatchAssistRun({ type: 'run_started', mode: isDrafting ? 'planner_draft' : 'planner', runId, model: fallbackModel, endpointId: isDrafting ? draftEndpointId : resolvedChoice?.kind === 'endpoint' ? resolvedChoice.id : undefined })
+    dispatchAssistRun({ type: 'run_started', mode: isDrafting ? 'planner_draft' : 'planner', runId: String(runId), model: fallbackModel, endpointId: isDrafting ? draftEndpointId : resolvedChoice?.kind === 'endpoint' ? resolvedChoice.id : undefined })
     dispatchAssistRun({ type: 'stage_started', stage: isDrafting ? 'drafter' : 'planner', label: isDrafting ? 'Draft' : 'Plan' })
     const commit = (content: string, thought: string, usedModel: string | null) => {
       const trimmedContent = content.trim()

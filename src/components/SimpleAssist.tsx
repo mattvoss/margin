@@ -460,12 +460,13 @@ export function SimpleAssist() {
         return
       }
       const sentence = match.sentenceText
+      const replacement = data.output
       setHistoryLogs((prev) => prev.map((entry) => {
         if (entry.id !== log.id) return entry
         const start = entry.output.indexOf(sentence)
         if (start < 0) return entry
-        const output = entry.output.slice(0, start) + data.output + entry.output.slice(start + sentence.length)
-        const delta = data.output.length - sentence.length
+        const output = entry.output.slice(0, start) + replacement + entry.output.slice(start + sentence.length)
+        const delta = replacement.length - sentence.length
         const banned_matches = (entry.banned_matches ?? [])
           .filter((item) => item.sentenceText !== sentence)
           .map((item) => item.sentenceStart > match.sentenceStart ? { ...item, sentenceStart: item.sentenceStart + delta, sentenceEnd: item.sentenceEnd + delta, start: item.start + delta, end: item.end + delta } : item)
@@ -2370,7 +2371,7 @@ export function SimpleAssist() {
                           ) : null}
                         </div>
 
-                        {log.writing_evaluation && (
+                        {!!log.writing_evaluation && (
                           (() => {
                             const evaluation = writingEvaluationRecordSchema.safeParse(log.writing_evaluation)
                             return evaluation.success

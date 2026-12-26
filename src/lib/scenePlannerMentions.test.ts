@@ -14,8 +14,8 @@ describe('plannerMentionOptions', () => {
   })
 
   it('filters both files and actions from the same query', () => {
-    expect(plannerMentionOptions(files, 'draft').map(option => option.kind === 'action' ? option.id : option.path)).toEqual(['draft-scene'])
-    expect(plannerMentionOptions(files, 'notes').map(option => option.kind === 'action' ? option.id : option.path)).toEqual(['notes.md'])
+    expect(plannerMentionOptions(files, 'draft').map(option => option.kind === 'file' ? option.path : option.id)).toEqual(['draft-scene'])
+    expect(plannerMentionOptions(files, 'notes').map(option => option.kind === 'file' ? option.path : option.id)).toEqual(['notes.md'])
   })
 
   it('keeps the closest subagent and action matches visible', () => {

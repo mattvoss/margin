@@ -9,6 +9,6 @@ describe('composer mention ranking', () => {
   ]
 
   it('puts the closest label match first', () => {
-    expect(rankMentionCandidates(items, 'chapter', (item) => [item.label, item.id, item.path])[0].id).toBe('chapters/chapter-one.md')
+    expect(rankMentionCandidates(items, 'chapter', (item) => [item.label, item.id, item.kind === 'file' ? item.path : item.id])[0].id).toBe('chapters/chapter-one.md')
   })
 })
