@@ -107,7 +107,6 @@ import { CLIENT_ONLY_KEYS, CLIENT_SETTINGS_HEADER } from '../lib/settingsScope';
 import { createDefaultPostProcessing } from '../lib/postProcessing';
 import { createDefaultBannedPhraseSettings } from '../lib/bannedPhrases';
 import { defaultAgentSettings } from '../lib/agents';
-
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -543,7 +542,7 @@ export async function requestSettings(
   if (!client) return base;
   const settings: Settings = { ...base };
   for (const key of CLIENT_ONLY_KEYS) {
-    if (key in client) settings[key] = client[key];
+    if (key in client) (settings as Record<string, unknown>)[key] = client[key];
   }
   return settings;
 }
