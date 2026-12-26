@@ -1,4 +1,4 @@
-import { generateText, hasToolCall, isStepCount, tool } from 'ai'
+import { generateText, hasToolCall, isStepCount, Output, tool } from 'ai'
 import { createOpenAI } from '@ai-sdk/openai'
 import { z } from 'zod'
 import { DEFAULT_AGENT_RAG_PAGE_SIZE, MAX_SEARCH_PAGE_SIZE, MAX_TEMPORAL_RESULTS, type RagRetrievalProfile, type RagSearchPage, type RagSearchResult } from './rag-index.server'
@@ -163,7 +163,7 @@ export async function extractTemporalEvidenceIntent(input: {
     model: input.model,
     system: 'Classify the requested workspace evidence. Do not answer the request or invent story facts.',
     prompt: temporalEvidenceIntentPrompt(input.query, input.clarificationAnswers),
-    output: { schema: temporalEvidenceIntentSchema },
+    output: Output.object({ schema: temporalEvidenceIntentSchema }),
     abortSignal: input.abortSignal,
     maxRetries: 0,
     maxOutputTokens: 200,

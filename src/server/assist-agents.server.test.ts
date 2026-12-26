@@ -97,7 +97,11 @@ describe('SimpleAssist agents', () => {
     })
     await agent.generate({
       prompt: 'Continue the scene.',
-      providerOptions: logprobProviderOptions('margin'),
+      // AI SDK v7's agent `generate()` type omits per-call `providerOptions`
+      // (only `stream()` lists it). Production supplies it the same way, via a
+      // spread that folds the provider options into the call without tripping
+      // the excess-property check — mirror that pattern here.
+      ...{ providerOptions: logprobProviderOptions('margin') },
     })
 
     expect(requestBody).toMatchObject({ logprobs: true, top_logprobs: 5 })
