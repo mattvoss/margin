@@ -80,12 +80,12 @@ import {
   type AssistAgentTelemetry,
 } from './assist-agents.server'
 import { splitThinkingTags, ThinkingTagFilter } from './thinking-filter.server'
-import { tool, type ModelMessage, type ToolSet } from 'ai'
+import { tool, NoOutputGeneratedError, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { resolveAnchorChapter } from './rag-index.server'
 import { ragConfig } from './rag-config.server'
 import { scheduleCurrentStateReview } from './current-state-review.server'
-import { WRITING_PIPELINE_STAGES, runWritingPipeline } from './writing-pipeline.server'
+import { WRITING_PIPELINE_STAGES, isDegenerateStageOutput, runWriteStageWithRetries, runWritingPipeline, type WriteStageAttemptResult } from './writing-pipeline.server'
 import { agentSettingsFor, resolveAgentModel, type AgentMode } from '../lib/agents'
 import {
   buildWritingEvaluationPrompt,
@@ -1400,124 +1400,156 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             generate: async (stage, prompt) => {
               const id = stage.id
               if (signal.aborted) return ''
-              let output = ''
-              let stageThinking = ''
-              const stageTelemetry: AssistAgentTelemetry = {
-                timings: null,
-                tokensCached: null,
-                pending: null,
-                tokenLogprobs: [],
-                logprobStage: `write:${id}`,
-                onReasoningDelta: (delta) => {
-                  stageThinking += delta
-                  allThinking += delta
-                  send({ status: 'write_reasoning', stage: id, chunk: delta })
-                },
+              const requestsLogprobs = id === 'prose'
+              if (requestsLogprobs) {
+                console.log(JSON.stringify({ event: 'assist_logprobs_requested', stage: `write:${id}`, provider: client.providerName }))
               }
+              // Resolve the stage's model, RAG context and instructions once; the
+              // retry loop below re-runs only the streaming generation.
               const stageConfig = agentConfig('write', id)
+              const stageModel = resolveAgentModel(settings, stageConfig, client.model)
               const stageRagContext = await createRagToolContext(payload.active_file_path ?? null, {
-                model: resolveAgentModel(settings, stageConfig, client.model),
+                model: stageModel,
                 baseUrl: client.baseUrl,
                 apiKey: client.apiKey,
               })
               const stageInstructions = stageRagContext
                 ? `${stage.agentInstructions}\n\n${expandedWriteInstruction}\n\nSearch the workspace index when relevant continuity, character, setting, or lore details are missing. Ask the writer if an important fact remains unresolved.`
                 : `${stage.agentInstructions}\n\n${expandedWriteInstruction}`
-              const agent = createWriteStageAgent({
-                endpoint: {
-                  model: resolveAgentModel(settings, stageConfig, client.model),
-                  baseUrl: client.baseUrl,
-                  providerName: client.providerName,
-                  apiKey: client.apiKey,
-                  telemetry: stageTelemetry,
-                  requestBody: {
-                    chat_template_kwargs: {
-                      enable_thinking: stageConfig.thinking_enabled,
-                      thinking_level: stageConfig.thinking_level,
+
+              // One streaming attempt. Output and reasoning accumulate into
+              // locals only, so a failed attempt leaves nothing behind to retry
+              // over; the caller commits results only once an attempt is kept.
+              const runStageAttempt = async (): Promise<WriteStageAttemptResult & {
+                proseLogprobs: number[] | null
+                proseLogprobRecords: import('./writing-evaluation.server').TokenLogprob[] | null
+              }> => {
+                let output = ''
+                let stageThinking = ''
+                let attemptProseLogprobs: number[] | null = null
+                let attemptProseLogprobRecords: import('./writing-evaluation.server').TokenLogprob[] | null = null
+                const stageTelemetry: AssistAgentTelemetry = {
+                  timings: null,
+                  tokensCached: null,
+                  pending: null,
+                  tokenLogprobs: [],
+                  logprobStage: `write:${id}`,
+                  onReasoningDelta: (delta) => {
+                    stageThinking += delta
+                    send({ status: 'write_reasoning', stage: id, chunk: delta })
+                  },
+                }
+                const agent = createWriteStageAgent({
+                  endpoint: {
+                    model: stageModel,
+                    baseUrl: client.baseUrl,
+                    providerName: client.providerName,
+                    apiKey: client.apiKey,
+                    telemetry: stageTelemetry,
+                    requestBody: {
+                      chat_template_kwargs: {
+                        enable_thinking: stageConfig.thinking_enabled,
+                        thinking_level: stageConfig.thinking_level,
+                      },
                     },
                   },
-                },
-                instructions: stageInstructions,
-                rag: stageRagContext,
-                temperature: stageConfig.temperature,
-                // Internal notes stay bounded, but the final prose stage is
-                // intentionally uncapped; the provider's context window remains
-                // the hard limit.
-                ...(stage.maxOutputTokens == null
-                  ? {}
-                  : {
-                      maxOutputTokens: generationBudget(
-                        stage.maxOutputTokens,
-                        stageConfig.thinking_enabled,
-                        prompt.length,
-                        getActiveContextWindow(settings),
-                      ),
-                    }),
-              })
-              const requestsLogprobs = id === 'prose'
-              if (requestsLogprobs) {
-                console.log(JSON.stringify({ event: 'assist_logprobs_requested', stage: `write:${id}`, provider: client.providerName }))
-              }
-          const result = await agent.stream({
-                messages: [{ role: 'user', content: prompt }],
-                abortSignal: signal,
-                ...(requestsLogprobs ? { providerOptions: logprobProviderOptions(client.providerName) } : {}),
-              })
-              const resultSteps = await result.steps
-              const clarificationCall = resultSteps.flatMap(step => step.toolCalls).find(call => call.toolName === 'ask_user')
-              if (clarificationCall) {
-                await pauseWriteForClarification({
-                  messages: [{ role: 'user', content: prompt }],
-                  responseMessages: result.responseMessages,
-                  toolCall: { toolCallId: clarificationCall.toolCallId, input: clarificationCall.input },
-                  context: `${expandedWriteInstruction}\n\n${context}`,
+                  instructions: stageInstructions,
+                  rag: stageRagContext,
+                  temperature: stageConfig.temperature,
+                  // Internal notes stay bounded, but the final prose stage is
+                  // intentionally uncapped; the provider's context window remains
+                  // the hard limit.
+                  ...(stage.maxOutputTokens == null
+                    ? {}
+                    : {
+                        maxOutputTokens: generationBudget(
+                          stage.maxOutputTokens,
+                          stageConfig.thinking_enabled,
+                          prompt.length,
+                          getActiveContextWindow(settings),
+                        ),
+                      }),
                 })
+                const result = await agent.stream({
+                  messages: [{ role: 'user', content: prompt }],
+                  abortSignal: signal,
+                  ...(requestsLogprobs ? { providerOptions: logprobProviderOptions(client.providerName) } : {}),
+                })
+                const resultSteps = await result.steps
+                let clarificationRequested = false
+                const clarificationCall = resultSteps.flatMap(step => step.toolCalls).find(call => call.toolName === 'ask_user')
+                if (clarificationCall) {
+                  clarificationRequested = true
+                  await pauseWriteForClarification({
+                    messages: [{ role: 'user', content: prompt }],
+                    responseMessages: result.responseMessages,
+                    toolCall: { toolCallId: clarificationCall.toolCallId, input: clarificationCall.input },
+                    context: `${expandedWriteInstruction}\n\n${context}`,
+                  })
+                }
+                const thinkingFilter = new ThinkingTagFilter(
+                  stageConfig.thinking_enabled,
+                  client.customOpeningTags,
+                  client.customClosingTags,
+                )
+                for await (const part of result.fullStream) {
+                  if (signal.aborted) break
+                  if (part.type === 'text-delta') {
+                    const filtered = thinkingFilter.push(part.text)
+                    if (filtered.thinking) {
+                      stageThinking += filtered.thinking
+                      send({ status: 'write_reasoning', stage: id, chunk: filtered.thinking })
+                    }
+                    if (filtered.text) {
+                      output += filtered.text
+                    }
+                  }
+                  if (id === 'prose' && part.type === 'finish-step') {
+                    attemptProseLogprobs = extractTokenLogprobs(part.providerMetadata, client.providerName) ?? attemptProseLogprobs
+                    attemptProseLogprobRecords = extractTokenLogprobRecords(part.providerMetadata, client.providerName) ?? attemptProseLogprobRecords
+                  }
+                }
+                const filteredTail = thinkingFilter.flush()
+                if (filteredTail.thinking) {
+                  stageThinking += filteredTail.thinking
+                  send({ status: 'write_reasoning', stage: id, chunk: filteredTail.thinking })
+                }
+                if (filteredTail.text) {
+                  output += filteredTail.text
+                }
+                await stageTelemetry.pending
+                if (id === 'prose' && stageTelemetry.tokenLogprobs?.length) {
+                  attemptProseLogprobs = stageTelemetry.tokenLogprobs
+                }
+                const resultReasoning = await result.reasoningText
+                if (resultReasoning && !stageThinking) {
+                  stageThinking = resultReasoning
+                  send({ status: 'write_reasoning', stage: id, chunk: resultReasoning })
+                }
+                output = output.trim() || (await result.text).trim()
+                return { output, stageThinking, clarificationRequested, proseLogprobs: attemptProseLogprobs, proseLogprobRecords: attemptProseLogprobRecords }
               }
-              const thinkingFilter = new ThinkingTagFilter(
-                stageConfig.thinking_enabled,
-                client.customOpeningTags,
-                client.customClosingTags,
+
+              // Retry a stage that streamed no output at all (the AI SDK surfaces
+              // this transient miss as NoOutputGeneratedError) or collapsed into
+              // degenerate repetition. Aborts and every other failure propagate
+              // unchanged, so the stream still reports them exactly as before.
+              const attempt = await runWriteStageWithRetries(
+                runStageAttempt,
+                {
+                  stageId: id,
+                  isDegenerate: isDegenerateStageOutput,
+                  isRetryableError: (error) => !signal.aborted && NoOutputGeneratedError.isInstance(error),
+                  onRetry: (reason) => send({ status: 'write_stage_retry', stage: id, reason }),
+                },
               )
-              for await (const part of result.fullStream) {
-                if (signal.aborted) break
-                if (part.type === 'text-delta') {
-                  const filtered = thinkingFilter.push(part.text)
-                  if (filtered.thinking) {
-                    stageThinking += filtered.thinking
-                    allThinking += filtered.thinking
-                    send({ status: 'write_reasoning', stage: id, chunk: filtered.thinking })
-                  }
-                  if (filtered.text) {
-                    output += filtered.text
-                  }
-                }
-                if (id === 'prose' && part.type === 'finish-step') {
-                  proseLogprobs = extractTokenLogprobs(part.providerMetadata, client.providerName) ?? proseLogprobs
-                  proseLogprobRecords = extractTokenLogprobRecords(part.providerMetadata, client.providerName) ?? proseLogprobRecords
-                }
+              allThinking += attempt.stageThinking
+              if (id === 'prose') {
+                finalOutput = attempt.output
+                proseLogprobs = attempt.proseLogprobs
+                proseLogprobRecords = attempt.proseLogprobRecords
               }
-              const filteredTail = thinkingFilter.flush()
-              if (filteredTail.thinking) {
-                stageThinking += filteredTail.thinking
-                allThinking += filteredTail.thinking
-                send({ status: 'write_reasoning', stage: id, chunk: filteredTail.thinking })
-              }
-              if (filteredTail.text) {
-                output += filteredTail.text
-              }
-              await stageTelemetry.pending
-              if (id === 'prose' && stageTelemetry.tokenLogprobs?.length) {
-                proseLogprobs = stageTelemetry.tokenLogprobs
-              }
-              const resultReasoning = await result.reasoningText
-              if (resultReasoning && !stageThinking) {
-                stageThinking = resultReasoning
-                allThinking += resultReasoning
-                send({ status: 'write_reasoning', stage: id, chunk: resultReasoning })
-              }
-              output = output.trim() || (await result.text).trim()
-              if (id === 'prose') finalOutput = output
-              return output
+              return attempt.output
             },
           })
           finalOutput = pipeline.output

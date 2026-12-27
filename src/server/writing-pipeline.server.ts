@@ -121,3 +121,111 @@ export async function runWritingPipeline(input: {
   }
   return { output, artifacts, aborted: false }
 }
+
+/**
+ * Detects a degenerate stage output: one that collapsed into near-identical
+ * repetition instead of producing varied content (e.g. a model looping on a
+ * single phrase until its token budget runs out). Used by the write stream to
+ * decide whether a stage attempt should be discarded and retried.
+ *
+ * Short outputs are left alone — there is too little text to judge them, and
+ * specialist stages legitimately return brief notes. Only flag long-enough
+ * output whose vocabulary or sentences collapse into a single repeated unit.
+ */
+export function isDegenerateStageOutput(text: string): boolean {
+  const words = text.toLowerCase().match(/[a-z0-9']+/g) ?? []
+  // Too little text to judge reliably; never flag brief specialist notes.
+  if (words.length < 40) return false
+
+  // Sentence/line-level collapse: one sentence repeated many times dominates
+  // the whole output (catches "Phrase. Phrase. Phrase. ..." with punctuation).
+  const sentences = text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((line) => line.trim().toLowerCase().replace(/\s+/g, ' '))
+    .filter((line) => line.length > 0)
+  if (sentences.length >= 8) {
+    const counts = new Map<string, number>()
+    let maxCount = 0
+    for (const sentence of sentences) {
+      const next = (counts.get(sentence) ?? 0) + 1
+      counts.set(sentence, next)
+      if (next > maxCount) maxCount = next
+    }
+    if (maxCount >= 10 && maxCount / sentences.length >= 0.5) return true
+  }
+
+  // Vocabulary collapse: a tiny unique-word share across a long run of text
+  // (catches "phrase phrase phrase ..." with no sentence punctuation).
+  if (words.length >= 80) {
+    const uniqueWords = new Set(words).size
+    if (uniqueWords / words.length < 0.12) return true
+  }
+
+  return false
+}
+
+export interface WriteStageAttemptResult {
+  output: string
+  stageThinking: string
+  clarificationRequested: boolean
+}
+
+export type WriteStageRetryReason = 'no_output' | 'repetitive_output'
+
+export interface RunWriteStageWithRetriesOptions {
+  stageId: string
+  maxAttempts?: number
+  /** True when an output should be discarded and the stage retried. */
+  isDegenerate?: (output: string) => boolean
+  /** True when an error is a transient miss worth retrying (e.g. no output). */
+  isRetryableError?: (error: unknown) => boolean
+  /** Notified with the reason before each retry. */
+  onRetry?: (reason: WriteStageRetryReason) => void
+}
+
+/**
+ * Runs one write-stage generation, retrying the two recoverable failure modes:
+ * a transient "no output" error and a degenerate (highly repetitive) result.
+ *
+ * Everything else — aborts included — is re-thrown unchanged so the caller's
+ * own abort and error handling stays intact. A degenerate result on the final
+ * attempt is returned rather than retried, so a stage never fails solely
+ * because the model kept repeating itself.
+ */
+export async function runWriteStageWithRetries<T extends WriteStageAttemptResult>(
+  runAttempt: () => Promise<T>,
+  options: RunWriteStageWithRetriesOptions,
+): Promise<T> {
+  const {
+    stageId,
+    maxAttempts = 3,
+    isDegenerate = () => false,
+    isRetryableError = () => false,
+    onRetry,
+  } = options
+  let stageError: unknown = null
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const result = await runAttempt()
+      if (
+        result.output
+        && !result.clarificationRequested
+        && isDegenerate(result.output)
+        && attempt < maxAttempts
+      ) {
+        stageError = new Error(`Write stage "${stageId}" collapsed into repetitive output.`)
+        onRetry?.('repetitive_output')
+        continue
+      }
+      return result
+    } catch (error) {
+      if (attempt < maxAttempts && isRetryableError(error)) {
+        stageError = error
+        onRetry?.('no_output')
+        continue
+      }
+      throw error
+    }
+  }
+  throw stageError instanceof Error ? stageError : new Error(`Write stage "${stageId}" produced no usable output after ${maxAttempts} attempts.`)
+}
