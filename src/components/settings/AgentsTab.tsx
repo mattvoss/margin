@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import type { AppSettings } from '../../stores/settingsStore'
 import { API_BASE, apiFetch } from '../../lib/api'
@@ -32,10 +32,10 @@ export function AgentsSettings({
   const [mode, setMode] = useState<AgentMode>('write')
   const [open, setOpen] = useState<Record<string, boolean>>({})
 
-  const definitions = useMemo(
-    () => AGENT_DEFINITIONS.filter((definition) => definition.mode === mode),
-    [mode],
-  )
+  // Agents are mode-agnostic: every mode lists all of them. Each row's enabled
+  // toggle reflects that agent's setting for the current mode, which defaults to
+  // on only for the agents built in as that mode's defaults and off otherwise.
+  const definitions = AGENT_DEFINITIONS
 
   const updateAgent = (agentMode: AgentMode, id: string, patch: Partial<AgentSettings>) => {
     const current = settings.agents ?? defaultAgentSettings()
@@ -44,7 +44,6 @@ export function AgentsSettings({
   }
 
   const enabledCount = (agentMode: AgentMode) => AGENT_DEFINITIONS
-    .filter((definition) => definition.mode === agentMode)
     .filter((definition) => agentSettingsFor(settings, agentMode, definition.id).enabled).length
 
   return (
@@ -57,32 +56,28 @@ export function AgentsSettings({
           <TabsList variant="line" className="mb-3 w-full">
             {MODES.map((item) => (
               <TabsTrigger key={item.id} value={item.id} className="text-[12px]">
-                {item.label} · {enabledCount(item.id)}/{AGENT_DEFINITIONS.filter((d) => d.mode === item.id).length}
+                {item.label} · {enabledCount(item.id)}/{AGENT_DEFINITIONS.length}
               </TabsTrigger>
             ))}
           </TabsList>
           {MODES.map((item) => (
             <TabsContent key={item.id} value={item.id} className="mt-0">
-              {definitions.length === 0 ? (
-                <p className="rounded-[10px] border border-[var(--border-subtle)] p-4 text-[12px] text-[var(--text-secondary)]">No agents are configured for this mode.</p>
-              ) : (
-                <SectionCard>
-                  {definitions.map((definition) => {
-                    const agent = agentSettingsFor(settings, item.id, definition.id)
-                    return (
-                      <AgentRow
-                        key={definition.id}
-                        definition={definition}
-                        settings={agent}
-                        open={!!open[`${item.id}:${definition.id}`]}
-                        onOpenChange={(next) => setOpen((previous) => ({ ...previous, [`${item.id}:${definition.id}`]: next }))}
-                        onChange={(patch) => updateAgent(item.id, definition.id, patch)}
-                        appSettings={settings}
-                      />
-                    )
-                  })}
-                </SectionCard>
-              )}
+              <SectionCard>
+                {definitions.map((definition) => {
+                  const agent = agentSettingsFor(settings, item.id, definition.id)
+                  return (
+                    <AgentRow
+                      key={definition.id}
+                      definition={definition}
+                      settings={agent}
+                      open={!!open[`${item.id}:${definition.id}`]}
+                      onOpenChange={(next) => setOpen((previous) => ({ ...previous, [`${item.id}:${definition.id}`]: next }))}
+                      onChange={(patch) => updateAgent(item.id, definition.id, patch)}
+                      appSettings={settings}
+                    />
+                  )
+                })}
+              </SectionCard>
             </TabsContent>
           ))}
         </Tabs>

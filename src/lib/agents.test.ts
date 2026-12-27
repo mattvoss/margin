@@ -26,6 +26,27 @@ describe('agent settings', () => {
     expect(agentSettingsFor({}, 'chat', 'missing').enabled).toBe(false)
   })
 
+  it('defaults each agent to enabled only in its home mode', () => {
+    // Built-in defaults stay on in their own mode...
+    expect(agentSettingsFor({}, 'write', 'prose').enabled).toBe(true)
+    expect(agentSettingsFor({}, 'edit', 'writer').enabled).toBe(true)
+    expect(agentSettingsFor({}, 'chat', 'chat').enabled).toBe(true)
+    // ...and off everywhere else.
+    expect(agentSettingsFor({}, 'write', 'chat').enabled).toBe(false)
+    expect(agentSettingsFor({}, 'edit', 'chat').enabled).toBe(false)
+    expect(agentSettingsFor({}, 'write', 'writer').enabled).toBe(false)
+  })
+
+  it('keeps an agent the user enabled in a non-home mode', () => {
+    const settings = normalizeAgentSettings({
+      write: { chat: { enabled: true, thinking_enabled: true, thinking_level: 'low', temperature: 0.5 } },
+    })
+    expect(settings.write.chat.enabled).toBe(true)
+    expect(settings.write.chat.temperature).toBe(0.5)
+    // Other modes still default that agent to disabled.
+    expect(agentSettingsFor(settings, 'edit', 'chat').enabled).toBe(false)
+  })
+
   it('resolves default and configured model references at run time', () => {
     const settings = { endpoints: { local: { model: 'configured-model' } }, harnesses: { pi: { model: 'harness-model' } } }
     expect(resolveAgentModel(settings, { ...defaultAgentSettings().chat.chat, model_ref: 'default' }, 'active-model')).toBe('active-model')
