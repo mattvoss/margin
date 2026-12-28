@@ -1400,7 +1400,13 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             generate: async (stage, prompt) => {
               const id = stage.id
               if (signal.aborted) return ''
-              const requestsLogprobs = id === 'prose'
+              // Prose is the only write stage that collects token logprobs (for the
+              // perplexity evaluation). But every write stage also carries the
+              // ask_user tool, and streaming providers reject logprobs alongside
+              // tools ("logprobs is not supported with tools + stream", HTTP 400).
+              // Gate exactly as the edit/chat call sites do: request logprobs only
+              // for a tool-free stage, which a write stage never is.
+              const requestsLogprobs = id === 'prose' && canRequestStreamingLogprobs(true)
               if (requestsLogprobs) {
                 console.log(JSON.stringify({ event: 'assist_logprobs_requested', stage: `write:${id}`, provider: client.providerName }))
               }
