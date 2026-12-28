@@ -81,6 +81,32 @@ function ragInstructions(rag: RagToolContext | undefined): string {
  * the LLMClient sends. The OpenAI provider only exposes standard options, so
  * this is the smallest way to preserve prefix-cache and thinking behaviour.
  */
+const ASSIST_DEBUG_ENV = 'MARGIN_DEBUG_ASSIST'
+
+function assistDebugEnabled(): boolean {
+  return typeof process !== 'undefined' && Boolean(process.env?.[ASSIST_DEBUG_ENV])
+}
+
+// Total prompt text length across all message content parts (string or
+// multimodal text blocks). Used only for diagnostics, never sent to the model.
+function requestPromptLength(body: Record<string, unknown>): number {
+  const messages = Array.isArray(body['messages']) ? body['messages'] : []
+  let total = 0
+  for (const message of messages) {
+    if (!message || typeof message !== 'object') continue
+    const content = (message as { content?: unknown }).content
+    if (typeof content === 'string') { total += content.length; continue }
+    if (Array.isArray(content)) {
+      for (const part of content) {
+        if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+          total += (part as { text: string }).text.length
+        }
+      }
+    }
+  }
+  return total
+}
+
 function requestBodyFetch(
   extra: Record<string, unknown> | undefined,
   telemetry?: AssistAgentTelemetry,
@@ -110,6 +136,47 @@ function requestBodyFetch(
     const response = await globalThis.fetch(input, next)
     if (telemetry) {
       telemetry.pending = captureResponseTelemetry(response, telemetry)
+    }
+    if (assistDebugEnabled()) {
+      let parsed: Record<string, unknown> = {}
+      if (typeof next?.body === 'string') {
+        try { parsed = JSON.parse(next.body) as Record<string, unknown> } catch { /* non-JSON body */ }
+      }
+      const kwargs = parsed['chat_template_kwargs'] && typeof parsed['chat_template_kwargs'] === 'object'
+        ? parsed['chat_template_kwargs'] as Record<string, unknown>
+        : null
+      const promptChars = requestPromptLength(parsed)
+      console.log(JSON.stringify({
+        event: 'assist_debug_request',
+        stage: telemetry?.logprobStage ?? 'unknown',
+        url: String(input),
+        status: response.status,
+        promptChars,
+        promptTokensEst: Math.ceil(promptChars / 4),
+        max_tokens: parsed['max_tokens'] ?? null,
+        temperature: parsed['temperature'] ?? null,
+        thinking_enabled: kwargs?.['enable_thinking'] ?? null,
+        thinking_level: kwargs?.['thinking_level'] ?? null,
+      }))
+      if (!response.ok) {
+        try {
+          const errorText = await response.clone().text()
+          console.log(JSON.stringify({
+            event: 'assist_debug_response_error',
+            stage: telemetry?.logprobStage ?? 'unknown',
+            status: response.status,
+            statusText: response.statusText,
+            error: errorText.slice(0, 4000),
+          }))
+        } catch {
+          console.log(JSON.stringify({
+            event: 'assist_debug_response_error',
+            stage: telemetry?.logprobStage ?? 'unknown',
+            status: response.status,
+            error: '(unreadable response body)',
+          }))
+        }
+      }
     }
     return response
   }
