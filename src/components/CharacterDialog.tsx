@@ -35,6 +35,7 @@ import {
   emptyAppearance,
   type CharacterAppearance,
   type CharacterDraft,
+  type CharacterRelationship,
   type TrackedCharacter,
 } from '../lib/characters'
 
@@ -47,6 +48,7 @@ interface Draft {
   clothes: string
   appearance: CharacterAppearance
   accessories: string
+  relationships: CharacterRelationship[]
 }
 
 function emptyDraft(): Draft {
@@ -59,6 +61,7 @@ function emptyDraft(): Draft {
     clothes: '',
     appearance: emptyAppearance(),
     accessories: '',
+    relationships: [],
   }
 }
 
@@ -72,7 +75,55 @@ function toDraft(character: TrackedCharacter): Draft {
     clothes: character.clothes,
     appearance: { ...character.appearance },
     accessories: character.accessories,
+    relationships: character.relationships.map((relationship) => ({ ...relationship })),
   }
+}
+
+/**
+ * Render one relationship as an editable line: `Name — nature; status`.
+ * The edit form owns relationships as free text in this shape; it is parsed
+ * back into structured entries on change and on save.
+ */
+function formatRelationship(relationship: CharacterRelationship): string {
+  const nature = relationship.nature.trim()
+  const status = relationship.status.trim()
+  if (nature && status) return `${relationship.name} — ${nature}; ${status}`
+  if (nature) return `${relationship.name} — ${nature}`
+  if (status) return `${relationship.name} — ${status}`
+  return relationship.name
+}
+
+function serializeRelationships(relationships: CharacterRelationship[]): string {
+  return relationships.map(formatRelationship).join('\n')
+}
+
+function parseRelationships(value: string): CharacterRelationship[] {
+  const out: CharacterRelationship[] = []
+  const seen = new Set<string>()
+  for (const rawLine of value.split('\n')) {
+    const line = rawLine.trim()
+    if (!line) continue
+
+    const dash = line.indexOf('—')
+    const name = (dash === -1 ? line : line.slice(0, dash)).trim()
+    if (!name) continue
+    const remainder = dash === -1 ? '' : line.slice(dash + 1)
+
+    const semi = remainder.indexOf(';')
+    const nature = (semi === -1 ? remainder : remainder.slice(0, semi)).trim()
+    const status = (semi === -1 ? '' : remainder.slice(semi + 1)).trim()
+
+    const key = name
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ name, nature, status })
+  }
+  return out
 }
 
 function Field({
@@ -108,12 +159,14 @@ function TextAreaField({
   value,
   onChange,
   rows = 2,
+  placeholder,
   className = '',
 }: {
   label: string
   value: string
   onChange: (value: string) => void
   rows?: number
+  placeholder?: string
   className?: string
 }) {
   return (
@@ -125,6 +178,7 @@ function TextAreaField({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         rows={rows}
+        placeholder={placeholder}
         className="w-full resize-y rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1.5 text-[12px] leading-relaxed text-[var(--text)] outline-none transition-colors focus:border-[var(--text-secondary)]"
       />
     </label>
@@ -245,6 +299,19 @@ function CharacterCard({
           <Info label="Height" value={appearance.height} />
           <Info label="Build" value={appearance.build} />
           <Info label="Skin" value={appearance.skin} />
+        </div>
+      )}
+
+      {character.relationships.length > 0 && (
+        <div className="mt-1.5 pl-4 text-[11px]">
+          <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+            Relationships
+          </div>
+          {character.relationships.map((relationship) => (
+            <p key={formatRelationship(relationship)} className="text-[var(--text-secondary)]">
+              {formatRelationship(relationship)}
+            </p>
+          ))}
         </div>
       )}
     </div>
@@ -379,6 +446,7 @@ export function CharacterDialog() {
       clothes: draft.clothes,
       appearance: { ...draft.appearance },
       accessories: draft.accessories,
+      relationships: draft.relationships,
     }
 
     try {
@@ -675,6 +743,14 @@ export function CharacterDialog() {
                 label="Accessories"
                 value={draft.accessories}
                 onChange={(accessories) => patchDraft({ accessories })}
+                className="sm:col-span-2"
+              />
+              <TextAreaField
+                label="Relationships"
+                value={serializeRelationships(draft.relationships)}
+                onChange={(value) => patchDraft({ relationships: parseRelationships(value) })}
+                rows={3}
+                placeholder="One per line: Name — nature; status (e.g. Orin — sister; estranged)"
                 className="sm:col-span-2"
               />
             </div>

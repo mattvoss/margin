@@ -17,6 +17,11 @@ FIELD RULES:
 - `clothes`: their current clothing or outfit.
 - `appearance`: hair, eyes, face, height, build, skin. Use "" when unknown.
 - `accessories`: carried or worn items (weapons, jewelry, bags, glasses, etc.).
+- `relationships`: relationships to other characters mentioned in the text, each
+  `{ name, nature, status }` (`nature` = the relationship, e.g. "sister";
+  `status` = its current state, e.g. "estranged"). Only report relationships
+  supported by the TEXT or CURRENT STATE. Omit this field entirely when a
+  character has none.
 
 OUTPUT RULES:
 - Output a single JSON object, no markdown fences, no commentary.
@@ -26,4 +31,4 @@ OUTPUT RULES:
 - Maximum 40 characters.
 
 OUTPUT SHAPE:
-{"characters":[{"name":"","aliases":[],"active":true,"role":"","summary":"","clothes":"","appearance":{"hair":"","eyes":"","face":"","height":"","build":"","skin":""},"accessories":""}]}
+{"characters":[{"name":"","aliases":[],"active":true,"role":"","summary":"","clothes":"","appearance":{"hair":"","eyes":"","face":"","height":"","build":"","skin":""},"accessories":"","relationships":[{"name":"","nature":"","status":""}]}]}

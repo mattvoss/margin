@@ -29,6 +29,7 @@ import {
   emptyAppearance,
   emptyCharacterState,
   type CharacterAppearance,
+  type CharacterRelationship,
   type CharacterState,
   type TrackedCharacter,
 } from '../lib/characters'
@@ -50,9 +51,13 @@ const FIELD_LIMITS = {
   build: 120,
   skin: 120,
   accessories: 400,
+  relationshipName: 120,
+  relationshipNature: 200,
+  relationshipStatus: 200,
 } as const
 
 const MAX_ALIASES = 12
+const MAX_RELATIONSHIPS = 20
 const MAX_SCAN_CHUNKS = 8
 const EXTRACTION_TEMPERATURE = 0.2
 const EXTRACTION_MAX_TOKENS = 4096
@@ -97,6 +102,7 @@ export interface ExtractedCharacter {
   clothes: string
   appearance: CharacterAppearance
   accessories: string
+  relationships: CharacterRelationship[]
 }
 
 export type ExtractMode = 'passage' | 'rescan'
@@ -197,6 +203,37 @@ function normalizeAliases(value: unknown, name = ''): string[] {
   return out
 }
 
+/**
+ * Turn unknown input (object, string, or array of either) into a deduped,
+ * text-limited relationship list. Entries with an empty name are dropped;
+ * duplicates by normalized name collapse to the first occurrence. `usedNames`
+ * seeds the dedupe set, so a caller can exclude names already accounted for.
+ */
+function normalizeRelationships(value: unknown, usedNames?: Set<string>): CharacterRelationship[] {
+  const items: unknown[] = Array.isArray(value) ? value : [value]
+  const seen = new Set(usedNames)
+  const out: CharacterRelationship[] = []
+  for (const item of items) {
+    let name = ''
+    let nature = ''
+    let status = ''
+    if (isRecord(item)) {
+      name = text(item.name, FIELD_LIMITS.relationshipName)
+      nature = text(item.nature, FIELD_LIMITS.relationshipNature)
+      status = text(item.status, FIELD_LIMITS.relationshipStatus)
+    } else if (typeof item === 'string') {
+      name = text(item, FIELD_LIMITS.relationshipName)
+    }
+    if (!name) continue
+    const key = nameKey(name)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ name, nature, status })
+    if (out.length >= MAX_RELATIONSHIPS) break
+  }
+  return out
+}
+
 function normalizeAppearance(value: unknown): CharacterAppearance {
   const src = isRecord(value) ? value : {}
   const appearance = emptyAppearance()
@@ -250,6 +287,7 @@ function cloneCharacter(character: TrackedCharacter): TrackedCharacter {
     ...character,
     aliases: [...character.aliases],
     appearance: { ...character.appearance },
+    relationships: character.relationships.map((relationship) => ({ ...relationship })),
   }
 }
 
@@ -276,6 +314,7 @@ function normalizeStoredCharacter(
     clothes: text(raw.clothes, FIELD_LIMITS.clothes),
     appearance: normalizeAppearance(raw.appearance),
     accessories: text(raw.accessories, FIELD_LIMITS.accessories),
+    relationships: normalizeRelationships(raw.relationships),
     first_seen: text(raw.first_seen, 40) || now,
     last_seen: text(raw.last_seen, 40) || now,
     updated_at: text(raw.updated_at, 40) || now,
@@ -413,6 +452,9 @@ function mergeIntoCharacter(
   target.clothes = incoming.clothes || target.clothes
   target.accessories = incoming.accessories || target.accessories
   target.appearance = mergeAppearance(target.appearance, incoming.appearance)
+  if (incoming.relationships.length > 0) {
+    target.relationships = incoming.relationships.map((relationship) => ({ ...relationship }))
+  }
   target.last_seen = now
   target.updated_at = now
 }
@@ -466,6 +508,7 @@ export function mergeExtraction(
       clothes: normalized.clothes,
       appearance: normalized.appearance,
       accessories: normalized.accessories,
+      relationships: normalized.relationships,
       first_seen: now,
       last_seen: now,
       updated_at: now,
@@ -508,6 +551,7 @@ function normalizeExtracted(raw: unknown): ExtractedCharacter | null {
     clothes: text(raw.clothes, FIELD_LIMITS.clothes),
     appearance: normalizeAppearance(raw.appearance),
     accessories: text(raw.accessories, FIELD_LIMITS.accessories),
+    relationships: normalizeRelationships(raw.relationships),
   }
 }
 
@@ -893,6 +937,7 @@ export function applyManualAction(
       clothes: text(input.clothes, FIELD_LIMITS.clothes),
       appearance: normalizeAppearance(input.appearance),
       accessories: text(input.accessories, FIELD_LIMITS.accessories),
+      relationships: normalizeRelationships(input.relationships),
       first_seen: now,
       last_seen: now,
       updated_at: now,
@@ -943,6 +988,9 @@ export function applyManualAction(
           target.appearance[key] = text(updates.appearance[key], FIELD_LIMITS[key])
         }
       }
+    }
+    if (has(updates, 'relationships')) {
+      target.relationships = normalizeRelationships(updates.relationships)
     }
 
     target.updated_at = now

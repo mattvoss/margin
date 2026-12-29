@@ -13,6 +13,7 @@ import {
   applyManualAction,
   extractAndMergeCharacters,
   mergeExtraction,
+  normalizeCharacterState,
   parseExtraction,
   planCharacterChunks,
   readCharacterState,
@@ -26,6 +27,7 @@ import {
   CHARACTER_STATE_PATH,
   emptyAppearance,
   type CharacterAppearance,
+  type CharacterRelationship,
   type CharacterState,
   type TrackedCharacter,
 } from '../lib/characters'
@@ -70,6 +72,7 @@ function makeCharacter(overrides: CharacterOverrides = {}): TrackedCharacter {
     clothes: '',
     appearance: emptyAppearance(),
     accessories: '',
+    relationships: [],
     first_seen: NOW,
     last_seen: NOW,
     updated_at: NOW,
@@ -125,11 +128,12 @@ function handlersOf(
 
 type ExtractedOverrides = Omit<
   Partial<ExtractedCharacter>,
-  'name' | 'aliases' | 'appearance'
+  'name' | 'aliases' | 'appearance' | 'relationships'
 > & {
   name: string
   aliases?: string[]
   appearance?: Partial<CharacterAppearance>
+  relationships?: CharacterRelationship[]
 }
 
 function extracted(overrides: ExtractedOverrides): ExtractedCharacter {
@@ -143,6 +147,7 @@ function extracted(overrides: ExtractedOverrides): ExtractedCharacter {
     clothes: overrides.clothes ?? '',
     appearance: { ...emptyAppearance(), ...(overrides.appearance ?? {}) },
     accessories: overrides.accessories ?? '',
+    relationships: overrides.relationships ?? [],
   }
 }
 
@@ -279,6 +284,72 @@ describe('mergeExtraction', () => {
       false,
     )
   })
+
+  it('replaces prior relationships when the extraction provides a non-empty array', () => {
+    const prior = makeState([
+      makeCharacter({
+        id: 'elara',
+        name: 'Elara',
+        relationships: [
+          { name: 'Kaelen', nature: 'brother', status: 'estranged' },
+          { name: 'Mira', nature: 'rival', status: 'allied' },
+        ],
+      }),
+    ])
+
+    const result = mergeExtraction(
+      prior,
+      [extracted({ name: 'Elara', relationships: [{ name: 'Rook', nature: 'commands', status: 'loyal' }] })],
+      { mode: 'passage', sourcePath: null, sourceSession: null, now: LATER },
+    )
+
+    const elara = result.characters.find((c) => c.id === 'elara')!
+    expect(elara.relationships).toEqual([{ name: 'Rook', nature: 'commands', status: 'loyal' }])
+  })
+
+  it('preserves prior relationships when the extraction omits them', () => {
+    const prior = makeState([
+      makeCharacter({
+        id: 'elara',
+        name: 'Elara',
+        relationships: [{ name: 'Kaelen', nature: 'brother', status: 'estranged' }],
+      }),
+    ])
+
+    const result = mergeExtraction(
+      prior,
+      [extracted({ name: 'Elara', clothes: 'blue coat' })],
+      { mode: 'passage', sourcePath: null, sourceSession: null, now: LATER },
+    )
+
+    const elara = result.characters.find((c) => c.id === 'elara')!
+    expect(elara.clothes).toBe('blue coat')
+    expect(elara.relationships).toEqual([
+      { name: 'Kaelen', nature: 'brother', status: 'estranged' },
+    ])
+  })
+
+  it('carries relationships onto a newly extracted character', () => {
+    const result = mergeExtraction(
+      makeState([]),
+      [
+        extracted({
+          name: 'Rook',
+          relationships: [
+            { name: 'Elara', nature: 'commands', status: 'loyal' },
+            { name: 'Mira', nature: 'rival', status: 'allied' },
+          ],
+        }),
+      ],
+      { mode: 'passage', sourcePath: null, sourceSession: null, now: LATER },
+    )
+
+    const rook = result.characters[0]
+    expect(rook.relationships).toEqual([
+      { name: 'Elara', nature: 'commands', status: 'loyal' },
+      { name: 'Mira', nature: 'rival', status: 'allied' },
+    ])
+  })
 })
 
 describe('parseExtraction', () => {
@@ -304,6 +375,26 @@ describe('parseExtraction', () => {
 
   it('rejects responses without JSON', () => {
     expect(() => parseExtraction('I could not find any characters.')).toThrow()
+  })
+
+  it('parses and normalizes relationships from model JSON', () => {
+    const result = parseExtraction(`\`\`\`json
+      {"characters":[{
+        "name":"Elara",
+        "relationships":[
+          {"name":"  Orin  ","nature":"sister","status":"estranged"},
+          {"name":"Orin","nature":"sister","status":"duplicate name dropped"},
+          {"name":"","nature":"ghost","status":"anonymous dropped"},
+          {"name":"Mira","nature":"rival","status":"allied"}
+        ]
+      }]}
+    \`\`\``)
+
+    expect(result).toHaveLength(1)
+    expect(result[0].relationships).toEqual([
+      { name: 'Orin', nature: 'sister', status: 'estranged' },
+      { name: 'Mira', nature: 'rival', status: 'allied' },
+    ])
   })
 })
 
@@ -399,6 +490,61 @@ describe('applyManualAction', () => {
     expect(renamed.characters[0].name).toBe('Elara Vance')
     expect(renamed.characters[0].aliases).toContain('Elara')
   })
+
+  it('sets relationships on create and replaces them on update', () => {
+    const state = makeState([])
+    const created = applyManualAction(
+      state,
+      {
+        action: 'create',
+        character: {
+          name: 'Rook',
+          relationships: [
+            { name: 'Elara', nature: 'commands', status: 'loyal' },
+            { name: '', nature: 'ghost', status: 'dropped' },
+          ],
+        },
+      },
+      NOW,
+    )
+    const rook = created.characters[0]
+    expect(rook.relationships).toEqual([{ name: 'Elara', nature: 'commands', status: 'loyal' }])
+
+    const updated = applyManualAction(
+      created,
+      {
+        action: 'update',
+        id: rook.id,
+        updates: {
+          relationships: [
+            { name: 'Mira', nature: 'rival', status: 'allied' },
+            { name: 'Kaelen', nature: 'brother', status: 'estranged' },
+          ],
+        },
+      },
+      LATER,
+    )
+    expect(updated.characters[0].relationships).toEqual([
+      { name: 'Mira', nature: 'rival', status: 'allied' },
+      { name: 'Kaelen', nature: 'brother', status: 'estranged' },
+    ])
+  })
+
+  it('clears relationships when an update provides an empty array', () => {
+    const state = makeState([
+      makeCharacter({
+        id: 'elara',
+        name: 'Elara',
+        relationships: [{ name: 'Kaelen', nature: 'brother', status: 'estranged' }],
+      }),
+    ])
+    const updated = applyManualAction(
+      state,
+      { action: 'update', id: 'elara', updates: { relationships: [] } },
+      LATER,
+    )
+    expect(updated.characters[0].relationships).toEqual([])
+  })
 })
 
 describe('character state I/O', () => {
@@ -482,6 +628,83 @@ describe('character state I/O', () => {
     expect(
       ((await deleted.json()) as { state: CharacterState }).state.characters,
     ).toEqual([])
+  })
+})
+
+describe('relationship normalization', () => {
+  it('normalizes stored relationship arrays and drops bad entries', () => {
+    const state = normalizeCharacterState({
+      version: 1,
+      updated_at: NOW,
+      current_state: { location: '', description: '' },
+      characters: [
+        {
+          name: 'Elara',
+          relationships: [
+            { name: '  Orin  ', nature: 'sister', status: 'estranged' },
+            { name: 'Orin', nature: 'sister', status: 'deduped' },
+            { nature: 'ghost', status: 'no name' },
+            { name: 'Mira', nature: 'rival', status: 'allied' },
+            42,
+          ],
+        },
+      ],
+    })
+
+    expect(state.characters[0].relationships).toEqual([
+      { name: 'Orin', nature: 'sister', status: 'estranged' },
+      { name: 'Mira', nature: 'rival', status: 'allied' },
+    ])
+  })
+
+  it('treats a missing or non-array relationships field as empty', () => {
+    const state = normalizeCharacterState({
+      version: 1,
+      updated_at: NOW,
+      current_state: { location: '', description: '' },
+      characters: [{ name: 'Elara', relationships: 'orin' }],
+    })
+    expect(state.characters[0].relationships).toEqual([{ name: 'orin', nature: '', status: '' }])
+
+    const bare = normalizeCharacterState({
+      version: 1,
+      updated_at: NOW,
+      current_state: { location: '', description: '' },
+      characters: [{ name: 'Elara' }],
+    })
+    expect(bare.characters[0].relationships).toEqual([])
+  })
+
+  it('caps the number of relationships per character', () => {
+    const relationships = Array.from({ length: 30 }, (_, index) => ({
+      name: `Character ${index}`,
+      nature: 'acquaintance',
+      status: 'known',
+    }))
+    const state = normalizeCharacterState({
+      version: 1,
+      updated_at: NOW,
+      current_state: { location: '', description: '' },
+      characters: [{ name: 'Elara', relationships }],
+    })
+    expect(state.characters[0].relationships).toHaveLength(20)
+  })
+
+  it('round-trips relationships through write then read', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'margin-characters-rel-'))
+    tempDirs.push(workspace)
+    const state = makeState([
+      makeCharacter({
+        id: 'elara',
+        name: 'Elara',
+        relationships: [{ name: 'Kaelen', nature: 'brother', status: 'estranged' }],
+      }),
+    ])
+    await writeCharacterState(workspace, state)
+    const loaded = await readCharacterState(workspace)
+    expect(loaded.characters[0].relationships).toEqual([
+      { name: 'Kaelen', nature: 'brother', status: 'estranged' },
+    ])
   })
 })
 
