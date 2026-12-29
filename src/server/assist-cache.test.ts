@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   assembleAssistMessages,
+  assembleContext,
   buildChatHistoryMessages,
   buildGeneratorPrompts,
   buildHarnessChatPrompt,
@@ -10,11 +11,14 @@ import {
   cacheOptsForSession,
   composeChatMessages,
   composeScenePlannerMessages,
+  CONTEXT_FILL_DIRECTIVE,
   normalizeSimpleAssistRequest,
   prefixHash,
   runPlannerPrompt,
   sortUniquePaths,
   type AssistSettings,
+  type ChatMessage,
+  type ContextPiece,
   type SimpleAssistLogEntry,
 } from './assist.server'
 import { LLMClient } from './llm.server'
@@ -338,6 +342,84 @@ describe('chat history pairs', () => {
   })
 })
 
+describe('composeChatMessages ranked history wiring', () => {
+  const dragon = [0.95, 0.05]
+  const wedding = [0.05, 0.95]
+
+  function embed(map: Record<string, number[]>): (text: string) => Promise<number[]> {
+    return async (text: string) => {
+      const v = map[text]
+      if (!v) throw new Error(`no embedding for ${JSON.stringify(text)}`)
+      return v
+    }
+  }
+
+  const req = {
+    content: '',
+    message: 'dragon',
+    mode: 'chat',
+    session_id: 's1',
+    history: [],
+    selected_text: null,
+    cursor_paragraph_text: null,
+    ref_files: null,
+    available_files: [],
+    active_filename: null,
+    skip_planner: true,
+    harness: 'api',
+    endpoint_id: null,
+  }
+
+  it('ranks history by relevance when an embedder + threshold are supplied', async () => {
+    const logs = [
+      log({ instruction: 'plan the wedding', output: 'the cake', timestamp: '2026-01-01T00:00:00.000Z' }),
+      log({ instruction: 'fight the dragon', output: 'fire', timestamp: '2026-01-02T00:00:00.000Z' }),
+      log({ instruction: 'slay the dragon', output: 'falls', timestamp: '2026-01-03T00:00:00.000Z' }),
+    ]
+    const built = await composeChatMessages(req, {
+      settings,
+      chatPrompt: 'chat base',
+      readFile: async () => '',
+      message: 'dragon',
+      logs,
+      historyEmbed: embed({
+        dragon,
+        'plan the wedding\nthe cake': wedding,
+        'fight the dragon\nfire': dragon,
+        'slay the dragon\nfalls': dragon,
+      }),
+      historyRankOptions: { threshold: 0.5, enabled: true },
+    })
+    // Wedding turn is dropped; the two dragon turns survive, oldest-first.
+    expect(built.history).toEqual([
+      { role: 'user', content: 'fight the dragon' },
+      { role: 'assistant', content: 'fire' },
+      { role: 'user', content: 'slay the dragon' },
+      { role: 'assistant', content: 'falls' },
+    ])
+  })
+
+  it('uses the plain recency window when no embedder is supplied', async () => {
+    const logs = [
+      log({ instruction: 'plan the wedding', output: 'cake', timestamp: '2026-01-01T00:00:00.000Z' }),
+      log({ instruction: 'fight the dragon', output: 'fire', timestamp: '2026-01-02T00:00:00.000Z' }),
+    ]
+    const built = await composeChatMessages(req, {
+      settings,
+      chatPrompt: 'chat base',
+      readFile: async () => '',
+      message: 'dragon',
+      logs,
+    })
+    expect(built.history).toEqual([
+      { role: 'user', content: 'plan the wedding' },
+      { role: 'assistant', content: 'cake' },
+      { role: 'user', content: 'fight the dragon' },
+      { role: 'assistant', content: 'fire' },
+    ])
+  })
+})
+
 describe('scene planner prompt layout', () => {
   const request = (overrides: Record<string, unknown> = {}) => ({
     content: 'Start of the draft.\n\nThe current paragraph.',
@@ -517,6 +599,43 @@ describe('harness edit prompt', () => {
   })
 })
 
+describe('harness prompt frozen head (ADR-002 Slice 5)', () => {
+  const characters = '```CHARACTERS:```\n{"characters":["Mara"]}'
+  const count = (haystack: string, needle: string) => haystack.split(needle).length - 1
+
+  it('keeps the harness edit head frozen and the character piece exactly once', () => {
+    const built = buildHarnessEditPrompt({
+      activePath: 'chapters/c1.md',
+      taggedFiles: ['z.md', 'a.md'],
+      instruction: 'make it tense',
+      characterMessage: characters,
+      systemPrompt: 'harness base',
+    })
+    // Frozen head: the harness prompt file, independent of any volatile content.
+    expect(built.system).toBe('harness base')
+    expect(built.harnessPrompt.startsWith('harness base\n\n')).toBe(true)
+    // No duplication of the character piece (Defect 1).
+    expect(count(built.harnessPrompt, characters)).toBe(1)
+    // Fixed user order: sorted tagged files, characters before instruction.
+    expect(built.harnessPrompt.indexOf('a.md')).toBeLessThan(built.harnessPrompt.indexOf('z.md'))
+    expect(built.harnessPrompt.indexOf('```CHARACTERS:```')).toBeLessThan(built.harnessPrompt.indexOf('INSTRUCTION:'))
+  })
+
+  it('keeps the harness chat head frozen and the character piece exactly once', () => {
+    const built = buildHarnessChatPrompt({
+      system: 'chat system',
+      userMessage: 'referenced files\n\nhello',
+      characterMessage: characters,
+      indexLine: 'idx',
+    })
+    expect(built.system).toBe('chat system')
+    expect(built.harnessPrompt.startsWith('chat system\n\n')).toBe(true)
+    expect(count(built.harnessPrompt, characters)).toBe(1)
+    // Character block stays separate from, and before, the user message block.
+    expect(built.harnessPrompt.indexOf('```CHARACTERS:```')).toBeLessThan(built.harnessPrompt.indexOf('--- USER MESSAGE ---'))
+  })
+})
+
 describe('assist message assembly', () => {
   it('sends character context as a separate user role after files and before the instruction', () => {
     const built = assembleAssistMessages(
@@ -565,5 +684,107 @@ describe('llm payload cache passthrough', () => {
     expect(cached.cache_prompt).toBe(true)
     expect(cached.n_keep).toBe(42)
     expect(cached.id_slot).toBe(2)
+  })
+})
+
+describe('assembleContext (unified ordered context, ADR-002)', () => {
+  const pieces: ContextPiece[] = [
+    { tag: 'prompt', role: 'system', content: 'PROMPT FILE' },
+    { tag: 'files', role: 'user', content: 'REFERENCED_FILES:\n\na.md' },
+    { tag: 'characters', role: 'user', content: '```CHARACTERS:```\n{"characters":[]}' },
+    { tag: 'rag', role: 'user', content: 'RECALLED EVIDENCE' },
+    { tag: 'document', role: 'user', content: 'ANCHOR WINDOW + USER_MESSAGE' },
+    { tag: 'instruction', role: 'user', content: CONTEXT_FILL_DIRECTIVE },
+  ]
+  const history: ChatMessage[] = [
+    { role: 'user', content: 'prior q' },
+    { role: 'assistant', content: 'prior a' },
+  ]
+
+  it('emits the prompt piece as the frozen system head, history as the prefix, then each volatile piece once in canonical order', () => {
+    const built = assembleContext(pieces, history)
+    expect(built.messages).toEqual([
+      { role: 'system', content: 'PROMPT FILE' },
+      { role: 'user', content: 'prior q' },
+      { role: 'assistant', content: 'prior a' },
+      { role: 'user', content: 'REFERENCED_FILES:\n\na.md' },
+      { role: 'user', content: '```CHARACTERS:```\n{"characters":[]}' },
+      { role: 'user', content: 'ANCHOR WINDOW + USER_MESSAGE' },
+      { role: 'user', content: 'RECALLED EVIDENCE' },
+      { role: 'user', content: CONTEXT_FILL_DIRECTIVE },
+    ])
+  })
+
+  it('exposes the frozen head via `system` and joins only the user pieces in `fullUser`', () => {
+    const built = assembleContext(pieces, history)
+    expect(built.system).toBe('PROMPT FILE')
+    expect(built.fullUser).toBe(
+      [
+        'REFERENCED_FILES:\n\na.md',
+        '```CHARACTERS:```\n{"characters":[]}',
+        'ANCHOR WINDOW + USER_MESSAGE',
+        'RECALLED EVIDENCE',
+        CONTEXT_FILL_DIRECTIVE,
+      ].join('\n\n'),
+    )
+  })
+
+  it('orders pieces canonically even when passed out of order', () => {
+    const shuffled: ContextPiece[] = [
+      { tag: 'document', role: 'user', content: 'DOC' },
+      { tag: 'prompt', role: 'system', content: 'PROMPT' },
+      { tag: 'instruction', role: 'user', content: 'INSTR' },
+      { tag: 'files', role: 'user', content: 'FILES' },
+    ]
+    const built = assembleContext(shuffled)
+    expect(built.messages.map((m) => m.content)).toEqual(['PROMPT', 'FILES', 'DOC', 'INSTR'])
+  })
+
+  it('drops empty/whitespace pieces so nothing blank ships', () => {
+    const withEmpty: ContextPiece[] = [
+      { tag: 'prompt', role: 'system', content: 'PROMPT' },
+      { tag: 'files', role: 'user', content: '' },
+      { tag: 'rag', role: 'user', content: '   ' },
+      { tag: 'characters', role: 'user', content: 'CAST' },
+    ]
+    const built = assembleContext(withEmpty)
+    expect(built.messages.map((m) => m.content)).toEqual(['PROMPT', 'CAST'])
+  })
+
+  it('later piece of the same tag wins (each tag appears exactly once)', () => {
+    const dup: ContextPiece[] = [
+      { tag: 'prompt', role: 'system', content: 'PROMPT' },
+      { tag: 'rag', role: 'user', content: 'FIRST RAG' },
+      { tag: 'rag', role: 'user', content: 'SECOND RAG' },
+    ]
+    const built = assembleContext(dup)
+    const ragMessages = built.messages.filter((m) => m.content.includes('RAG'))
+    expect(ragMessages).toEqual([{ role: 'user', content: 'SECOND RAG' }])
+  })
+
+  it('matches the edit-planner ordering (system, cast, document) the old assembleAssistMessages produced', () => {
+    // assembleAssistMessages(system, [], null, planner.user, characterMessage)
+    // yielded: system, characterMessage, planner.user.
+    const built = assembleContext([
+      { tag: 'prompt', role: 'system', content: 'PLANNER_SYS' },
+      { tag: 'characters', role: 'user', content: 'CAST' },
+      { tag: 'document', role: 'user', content: 'PLANNER_USER' },
+    ])
+    expect(built.messages.map((m) => m.content)).toEqual(['PLANNER_SYS', 'CAST', 'PLANNER_USER'])
+    expect(built.system).toBe('PLANNER_SYS')
+    expect(built.fullUser).toBe('CAST\n\nPLANNER_USER')
+  })
+
+  it('matches the edit-writer ordering (system, files, cast, document)', () => {
+    // assembleAssistMessages(system, [], gen.files, gen.user, characterMessage)
+    // yielded: system, files, characterMessage, gen.user.
+    const built = assembleContext([
+      { tag: 'prompt', role: 'system', content: 'WRITER_SYS' },
+      { tag: 'files', role: 'user', content: 'FILES' },
+      { tag: 'characters', role: 'user', content: 'CAST' },
+      { tag: 'document', role: 'user', content: 'WRITER_USER' },
+    ])
+    expect(built.messages.map((m) => m.content)).toEqual(['WRITER_SYS', 'FILES', 'CAST', 'WRITER_USER'])
+    expect(built.fullUser).toBe('FILES\n\nCAST\n\nWRITER_USER')
   })
 })

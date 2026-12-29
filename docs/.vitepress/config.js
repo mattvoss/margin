@@ -31,7 +31,15 @@ export default {
                         ]
                     },
                     { text: 'Writing Guide', link: '/writing-guide' },
-                    { text: 'Debugging', link: '/debugging' }
+                    { text: 'Debugging', link: '/debugging' },
+                    {
+                        text: 'Decisions',
+                        collapsed: true,
+                        items: [
+                            { text: 'Lean agent context', link: '/decisions/0001-lean-agent-context' },
+                            { text: 'Unified ordered context assembly', link: '/decisions/0002-unified-ordered-context-assembly' }
+                        ]
+                    }
                 ]
             }
         ]

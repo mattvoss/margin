@@ -43,6 +43,8 @@ import { join } from 'node:path'
 import { DATA_ROOT } from './env.server.ts'
 import { primaryPromptsDir, readPrompt } from './prompts.server'
 import { expandMentionedFiles } from './mentions.server'
+import { ragConfig } from './rag-config.server'
+import { rankBySimilarity, type RankedCandidate } from '../lib/chatHistoryRank'
 import type { AiLogEntry } from './sessions.server'
 
 /* ------------------------------------------------------------------ */
@@ -188,6 +190,81 @@ export function assembleAssistMessages(
 
   const fullUser = [files, characterMessage, user].filter(Boolean).join('\n\n')
   return { messages, fullUser }
+}
+
+/* ------------------------------------------------------------------ */
+/* Unified ordered context (ADR-002)                                   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The one genuinely useful part of the old `expandedPromptInstruction` wrapper:
+ * "fill routine, low-impact gaps; do not invent continuity-critical facts; use
+ * workspace RAG, then the questionnaire". It now travels as standing system
+ * framing (or the trailing `instruction` piece) WITHOUT re-embedding volatile
+ * content into the system head, so the endpoint prefix cache has a genuinely
+ * frozen head to reuse across turns.
+ */
+export const CONTEXT_FILL_DIRECTIVE = [
+  'Honor explicit constraints and established facts. Fill routine, low-impact gaps with conservative details consistent with the supplied context. Do not invent continuity-critical facts or silently decide a material ambiguity; use workspace RAG, then the questionnaire if still unresolved.',
+  'This guidance is a working interpretation, not new canon or permission to change the requested outcome.',
+].join('\n')
+
+/** A tagged slice of the prompt. `tag` fixes its canonical slot; `role` its message role. */
+export type ContextPieceTag = 'prompt' | 'files' | 'characters' | 'document' | 'rag' | 'instruction'
+
+export interface ContextPiece {
+  tag: ContextPieceTag
+  role: 'system' | 'user'
+  content: string
+}
+
+/**
+ * Stable/frozen first → volatile last, so the endpoint prefix cache reuses the
+ * head across turns. `history` is not a piece here — it is the real append-only
+ * user/assistant pair list, emitted as the stable prefix right after the frozen
+ * `prompt` head (matching `buildChatHistoryMessages`'s frozen-head design).
+ */
+const CONTEXT_PIECE_ORDER: ContextPieceTag[] = [
+  'prompt',
+  'files',
+  'characters',
+  'document',
+  'rag',
+  'instruction',
+]
+
+/**
+ * Assemble a single ordered, tagged context in which each piece appears exactly
+ * once. The `prompt` piece is the frozen system head; `history` follows as the
+ * stable, append-only prefix; the volatile pieces then ship once each in
+ * canonical order.
+ *
+ * This replaces the `expandedPromptInstruction` + `assembleAssistMessages`
+ * pairing, which baked the files/cast/document/RAG blocks into the system
+ * prompt (busting the prefix cache) and then sent the same blocks a second time
+ * as separate user messages. There is no separate "expanded instruction" here,
+ * so duplication is impossible by construction.
+ */
+export function assembleContext(
+  pieces: ContextPiece[],
+  history: ChatMessage[] = [],
+): { messages: ChatMessage[]; fullUser: string; system: string } {
+  const byTag = new Map<ContextPieceTag, ContextPiece>()
+  for (const piece of pieces) {
+    if (typeof piece.content !== 'string' || piece.content.trim().length === 0) continue
+    byTag.set(piece.tag, piece)
+  }
+  const system = byTag.get('prompt')?.content ?? ''
+  const userPieces = CONTEXT_PIECE_ORDER.filter((tag) => tag !== 'prompt' && byTag.has(tag)).map(
+    (tag) => byTag.get(tag)!,
+  )
+  const messages: ChatMessage[] = [{ role: 'system', content: system }]
+  messages.push(...history)
+  for (const piece of userPieces) {
+    messages.push({ role: piece.role === 'system' ? 'system' : 'user', content: piece.content })
+  }
+  const fullUser = userPieces.filter((piece) => piece.role !== 'system').map((piece) => piece.content).join('\n\n')
+  return { messages, fullUser, system }
 }
 
 export interface PlannerPlan {
@@ -880,6 +957,98 @@ export function buildChatHistoryMessages(
   return out
 }
 
+/**
+ * Relevance-ranked chat history as real append-only message pairs.
+ *
+ * Drop-in relevance replacement for `buildChatHistoryMessages`: instead of the
+ * last `history_turns` turns by recency, keep those turns as a candidate pool,
+ * embed each turn (user instruction + assistant output) and the current
+ * request via the existing RAG embedder, cosine-rank turns against the request,
+ * and keep the top-k survivors oldest-first (so the endpoint prefix cache keeps
+ * a stable head). Retrieval tools remain the backstop for any turn dropped here.
+ *
+ * Safe fallback: when RAG is disabled, when no endpoint is configured, or when
+ * embedding throws for any reason, the pool is returned as a plain recency
+ * window — identical shape to `buildChatHistoryMessages`, so a needed turn is
+ * never silently lost.
+ */
+export interface RankedHistoryOptions {
+  /** Max surviving turns (default: the whole candidate pool, re-ordered). */
+  topK?: number
+  /** Minimum cosine similarity [0,1] to survive (default 0 — keep any overlap). */
+  threshold?: number
+  /** Override the RAG-enabled gate (defaults to `ragConfig(undefined, settings).enabled`). */
+  enabled?: boolean
+}
+
+export async function buildRankedChatHistoryMessages(
+  sessionId: string | null | undefined,
+  settings: AssistSettings,
+  logs: SimpleAssistLogEntry[],
+  currentRequest: string,
+  embed: (text: string) => Promise<number[]>,
+  options: RankedHistoryOptions = {},
+): Promise<ChatMessage[]> {
+  if (!sessionId) return []
+  const historyTurns = Number(settings.history_turns ?? 5)
+  if (!(historyTurns > 0)) return []
+
+  const modes = new Set(['chat'])
+  const filtered = logs
+    .filter((log) => log.session_id === sessionId && modes.has(log.mode) && (log.success ?? true))
+    .sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0))
+  const pool = filtered.slice(-Math.max(0, historyTurns))
+  if (pool.length === 0) return []
+
+  const candidates = pool
+    .map((log) => {
+      const user = (log.instruction ?? '').trim()
+      const assistant = (log.output ?? '').trim()
+      return { user, assistant, text: [user, assistant].filter(Boolean).join('\n') }
+    })
+    .filter((c) => c.text.length > 0)
+  if (candidates.length === 0) return []
+
+  /** Recency window, oldest-first — the RAG-unavailable fallback. */
+  const recency = (): ChatMessage[] => {
+    const out: ChatMessage[] = []
+    for (const log of pool) {
+      const user = (log.instruction ?? '').trim()
+      const output = (log.output ?? '').trim()
+      if (user) out.push({ role: 'user', content: user })
+      if (output) out.push({ role: 'assistant', content: output })
+    }
+    return out
+  }
+
+  const enabled = options.enabled ?? ragConfig(undefined, settings).enabled
+  if (!enabled) return recency()
+
+  const topK = Math.max(0, options.topK ?? candidates.length)
+  const threshold = options.threshold ?? 0
+  try {
+    const queryVector = await embed(currentRequest)
+    const vectors = await Promise.all(candidates.map((c) => embed(c.text)))
+    const ranked = rankBySimilarity(
+      candidates.map((_, i) => ({ index: i, vector: vectors[i] }) satisfies RankedCandidate),
+      queryVector,
+      { topK, threshold },
+    )
+    // Safety: a threshold/topK that clears the pool must not silently drop all
+    // history — fall back to the recency window rather than an empty context.
+    if (ranked.length === 0) return recency()
+    const out: ChatMessage[] = []
+    for (const r of ranked) {
+      const c = candidates[r.index]
+      if (c.user) out.push({ role: 'user', content: c.user })
+      if (c.assistant) out.push({ role: 'assistant', content: c.assistant })
+    }
+    return out
+  } catch {
+    return recency()
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Planner prompt (assist.py:772-845, build-only)                      */
 /* ------------------------------------------------------------------ */
@@ -1116,6 +1285,15 @@ export interface ComposeChatDeps {
    * When omitted, `composeChatMessages` expands the request's ref_files itself.
    */
   expandedTagged?: string[]
+  /**
+   * When set, chat history is relevance-ranked against the current request via
+   * `buildRankedChatHistoryMessages` (embed + cosine, top-k oldest-first)
+   * instead of the plain recency window. Falls back to recency automatically
+   * when RAG/embeddings are unavailable.
+   */
+  historyEmbed?: (text: string) => Promise<number[]>
+  /** Relevance options forwarded to `buildRankedChatHistoryMessages`. */
+  historyRankOptions?: RankedHistoryOptions
 }
 
 /**
@@ -1185,8 +1363,13 @@ export async function composeChatMessages(
   }
   userParts.push(userMessage)
 
-  const history =
-    (deps.includeHistory ?? true) ? buildChatHistoryMessages(req.session_id ?? null, settings, deps.logs ?? []) : []
+  let history: ChatMessage[] = []
+  if (deps.includeHistory ?? true) {
+    const currentRequest = deps.message ?? req.message
+    history = deps.historyEmbed
+      ? await buildRankedChatHistoryMessages(req.session_id ?? null, settings, deps.logs ?? [], currentRequest, deps.historyEmbed, deps.historyRankOptions)
+      : buildChatHistoryMessages(req.session_id ?? null, settings, deps.logs ?? [])
+  }
 
   return { system, history, files, user: userParts.join('\n\n') }
 }

@@ -1,12 +1,14 @@
 import {
+  assembleAssistMessages,
+  assembleContext,
   buildGeneratorPrompts,
   buildHarnessChatPrompt,
   buildHarnessEditPrompt,
-  assembleAssistMessages,
   cacheOptsForSession,
   collectManifestSections,
   composeChatMessages,
   composeScenePlannerMessages,
+  CONTEXT_FILL_DIRECTIVE,
   extractAnchorContext,
   getActiveContextWindow,
   formatCacheInfo,
@@ -16,11 +18,12 @@ import {
   runPlannerPrompt,
   taggedPaths,
   workspaceIndexLine,
+  type ContextPiece,
   type SimpleAssistRequest,
 } from './assist.server'
 import { loadLlmConfig } from './llm.server'
 import { readCharacterState } from './characters.server'
-import { formatCharacterPrompt } from '../lib/characters'
+import { formatLeanCharacterPrompt } from '../lib/characters'
 import {
   HARNESS_DESCRIPTORS,
   isServiceTransport,
@@ -83,7 +86,7 @@ import { splitThinkingTags, ThinkingTagFilter } from './thinking-filter.server'
 import { tool, NoOutputGeneratedError, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { resolveAnchorChapter } from './rag-index.server'
-import { ragConfig } from './rag-config.server'
+import { ragConfig, createRagEmbedder } from './rag-config.server'
 import { scheduleCurrentStateReview } from './current-state-review.server'
 import { WRITING_PIPELINE_STAGES, isDegenerateStageOutput, runWriteStageWithRetries, runWritingPipeline, type WriteStageAttemptResult } from './writing-pipeline.server'
 import { agentSettingsFor, resolveAgentModel, type AgentMode } from '../lib/agents'
@@ -121,17 +124,15 @@ class ClarificationPausedError extends Error {
 
 function expandedPromptInstruction(input: {
   request: string
-  context?: string | null
 }): string {
-  const instruction = [
+  // Directive-only framing for the streamed `thinking_chunk` previews: the
+  // frozen head + the request. Volatile context is never re-embedded here — it
+  // ships once, as ordered pieces, in the messages actually sent to the model.
+  return [
     'Expanded draft instruction (internal working interpretation; preserve the user’s intent):',
     `Core request: ${input.request.trim()}`,
-    input.context?.trim() ? `Relevant supplied context: ${input.context.trim()}` : '',
-    'Honor explicit constraints and established facts. Fill routine, low-impact gaps with conservative details consistent with context. Do not invent continuity-critical facts or silently decide a material ambiguity; use workspace RAG, then the questionnaire if still unresolved.',
-    'This expanded instruction is a working interpretation, not new canon or permission to change the requested outcome.',
-  ].filter(Boolean).join('\n')
-
-  return instruction
+    ...CONTEXT_FILL_DIRECTIVE.split('\n'),
+  ].join('\n')
 }
 
 /** `maxOutputTokens` includes reasoning tokens on thinking models. */
@@ -355,9 +356,6 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           console.warn(`Character context unavailable: ${errMsg(error)}`)
           return null
         })
-        const characterMessage = characterState
-          ? formatCharacterPrompt(characterState)
-          : null
         const mode = payload.mode.trim().toLowerCase()
         const agentConfig = (agentMode: AgentMode, id: string) => agentSettingsFor(settings, agentMode, id)
         pendingAssist = (payload.clarification_id && (mode === 'edit' || mode === 'chat'))
@@ -385,6 +383,21 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
         const requestMessage = answerLines.length
           ? `${payload.message}\n\nClarification answers:\n${answerLines.join('\n')}`
           : payload.message
+        // Lean context: immediate story state + the in-play roster, not the
+        // full cast JSON. The query (effective request + selected/cursor text +
+        // active file) selects which characters are on stage; the in-play
+        // heuristic falls back to the whole active cast when the request names
+        // no one, so a needed character is never dropped. Retrieval tools are
+        // the backstop for any detail omitted here.
+        const characterQuery = [
+          requestMessage,
+          payload.selected_text,
+          payload.cursor_paragraph_text,
+          payload.active_filename,
+        ].filter((value): value is string => typeof value === 'string' && value.trim().length > 0).join('\n')
+        const characterMessage = characterState
+          ? formatLeanCharacterPrompt(characterState, { query: characterQuery })
+          : null
         const isPlannerDraft = mode === 'planner_draft'
         const harness =
           !isPlannerDraft && payload.harness && payload.harness !== 'api'
@@ -495,10 +508,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               const postProcessRagContext = await createRagToolContext(payload.active_file_path ?? null, input.client)
           const postProcessInstructions = [
             input.system,
-            expandedPromptInstruction({
-              request: payload.message,
-              context: input.messages.map(message => typeof message.content === 'string' ? message.content : '').filter(Boolean).join('\n\n'),
-            }),
+            CONTEXT_FILL_DIRECTIVE,
             postProcessRagContext
               ? 'Search the workspace index when a relevant story continuity, character, setting, or lore detail is missing or ambiguous in the supplied pass context. For high-impact unresolved ambiguity, ask with the questionnaire instead of guessing.'
             : '',
@@ -801,7 +811,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               : '',
             `REQUEST:\n${payload.message}`,
           ].filter(Boolean).join('\n\n')
-          const expandedStageInstruction = expandedPromptInstruction({ request: payload.message, context: referenceContext })
+          const expandedStageInstruction = expandedPromptInstruction({ request: payload.message })
           send({ status: 'thinking_chunk', stage: stage.id, chunk: `${expandedStageInstruction}\n\n` })
           send({ status: 'generating' })
           send({ status: 'subagent_started', subagent: stage.id, name: stage.id, task: payload.message, model_used: client.model })
@@ -835,10 +845,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
 
         if (isPlanner || isPlannerDraft) {
           const sceneRagContext = await createRagToolContext(payload.active_file_path ?? null, client)
-          const expandedInstruction = expandedPromptInstruction({
-            request: payload.message,
-            context: [payload.draft_plan, payload.content?.slice(-12_000), characterMessage].filter(Boolean).join('\n\n'),
-          })
+          const expandedInstruction = expandedPromptInstruction({ request: payload.message })
           send({ status: 'generating' })
           const promptName = isPlannerDraft ? 'scene-drafter.md' : 'scene-planner.md'
           const plannerPrompt = await loadSimplePrompt(promptName).catch(() => '')
@@ -1229,7 +1236,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             send({
               status: 'thinking_chunk',
               stage: 'write_clarification',
-              chunk: `${expandedPromptInstruction({ request: payload.message, context })}\n\n`,
+              chunk: `${expandedPromptInstruction({ request: payload.message })}\n\n`,
             })
             clarificationMessages = [{
               role: 'user',
@@ -1376,10 +1383,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             model_used: client.model,
             stages: enabledWritingStages.map((stage) => stage.id),
           })
-          const expandedWriteInstruction = expandedPromptInstruction({
-            request: requestMessage,
-            context: [context, characterMessage].filter(Boolean).join('\n\n'),
-          })
+          const expandedWriteInstruction = expandedPromptInstruction({ request: requestMessage })
           send({ status: 'thinking_chunk', stage: 'write', chunk: `${expandedWriteInstruction}\n\n` })
           const pipeline = await runWritingPipeline({
             context: `${expandedWriteInstruction}\n\n${context}`,
@@ -1904,14 +1908,17 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             manifests,
             plannerPrompt,
           })
-          systemPrompt = planner.system
-          const plannerMsgs = assembleAssistMessages(
-            systemPrompt,
-            [],
-            null,
-            planner.user,
-            characterMessage,
-          )
+          // ADR-002 unified ordered context: the planner prompt file is the frozen
+          // system head; the lean cast and the edit/document context each ship once
+          // as user pieces after the (empty) history prefix. The fill directive is
+          // standing framing, never baked into the cached system head.
+          const plannerPieces: ContextPiece[] = [
+            { tag: 'prompt', role: 'system', content: planner.system },
+            { tag: 'characters', role: 'user', content: characterMessage ?? '' },
+            { tag: 'document', role: 'user', content: planner.user },
+          ]
+          const plannerMsgs = assembleContext(plannerPieces)
+          systemPrompt = [plannerMsgs.system, CONTEXT_FILL_DIRECTIVE].filter(Boolean).join('\n\n')
           userPrompt = plannerMsgs.fullUser
           const plannerCache = cacheOptsForSession(
             settings,
@@ -1928,26 +1935,11 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
               baseUrl: client.baseUrl,
               apiKey: client.apiKey,
             })
-          const expandedPlannerSystem = [
-            planner.system,
-            expandedPromptInstruction({
-              request: requestMessage,
-              context: [payload.content?.slice(-12_000), payload.selected_text, payload.cursor_paragraph_text, characterMessage].filter(Boolean).join('\n\n'),
-            }),
-          ].join('\n\n')
-          systemPrompt = expandedPlannerSystem
-          const expandedPlannerMessages = assembleAssistMessages(
-            expandedPlannerSystem,
-            [],
-            null,
-            planner.user,
-            characterMessage,
-          )
-          userPrompt = expandedPlannerMessages.fullUser
           send({
             status: 'thinking_chunk',
             stage: 'planner',
-            chunk: `${expandedPlannerSystem}\n\n`,
+            // UI preview only: frozen head + request framing, not sent to the model.
+            chunk: `${[plannerMsgs.system, expandedPromptInstruction({ request: requestMessage })].join('\n\n')}\n\n`,
           })
           const agent = createAssistPlannerAgent({
             endpoint: {
@@ -1958,19 +1950,19 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                 chat_template_kwargs: { enable_thinking: plannerConfig.thinking_enabled, thinking_level: plannerConfig.thinking_level },
               },
             },
-            instructions: expandedPlannerSystem,
+            instructions: systemPrompt,
             rag: plannerRagContext,
             temperature: plannerConfig.temperature,
             maxOutputTokens: generationBudget(
               800,
               plannerConfig.thinking_enabled,
-              messageChars(expandedPlannerMessages.messages),
+              messageChars(plannerMsgs.messages),
               getActiveContextWindow(settings),
             ),
           })
           const result = await agent.generate({
             messages: continuationMessages(
-              expandedPlannerMessages.messages.filter((message) => message.role !== 'system') as ModelMessage[],
+              plannerMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[],
               pendingAssist?.stage === 'planner' ? pendingAssist : null,
             ),
             abortSignal: signal,
@@ -1980,7 +1972,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             await pauseForSearchClarification({
               mode: 'edit',
               stage: 'planner',
-              messages: continuationMessages(expandedPlannerMessages.messages.filter((message) => message.role !== 'system') as ModelMessage[], pendingAssist?.stage === 'planner' ? pendingAssist : null),
+              messages: continuationMessages(plannerMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[], pendingAssist?.stage === 'planner' ? pendingAssist : null),
               questions: plannerSearchClarification,
               context: userPrompt,
             })
@@ -1990,7 +1982,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             await pauseForClarification({
               mode: 'edit',
               stage: 'planner',
-              messages: continuationMessages(expandedPlannerMessages.messages.filter((message) => message.role !== 'system') as ModelMessage[], pendingAssist?.stage === 'planner' ? pendingAssist : null),
+              messages: continuationMessages(plannerMsgs.messages.filter((message) => message.role !== 'system') as ModelMessage[], pendingAssist?.stage === 'planner' ? pendingAssist : null),
               responseMessages: result.responseMessages,
               toolCall: plannerClarification,
               context: userPrompt,
@@ -2076,10 +2068,6 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             payload.cursor_paragraph_text,
           )
           const writerPrompt = await loadSimplePrompt('simple-writer.md').catch(() => '')
-          const editExpandedInstruction = expandedPromptInstruction({
-            request: requestMessage,
-            context: [payload.content?.slice(-12_000), payload.selected_text, payload.cursor_paragraph_text, characterMessage].filter(Boolean).join('\n\n'),
-          })
           const gen = await buildGeneratorPrompts({
             paragraphBefore: anchor.paragraphBefore,
             targetParagraph: anchor.targetParagraph,
@@ -2091,15 +2079,20 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             writerPrompt,
             readFile,
           })
-          const expandedEditSystem = [gen.system, editExpandedInstruction].join('\n\n')
-          systemPrompt = expandedEditSystem
-          const writerMsgs = assembleAssistMessages(
-            expandedEditSystem,
-            [],
-            gen.files,
-            gen.user,
-            characterMessage,
-          )
+          // ADR-002 unified ordered context: the writer prompt file is the frozen
+          // system head; the sorted referenced files, the lean cast, and the edit
+          // document context each ship once as user pieces after the (empty) history
+          // prefix. The fill directive is standing framing, never baked into the
+          // cached system head.
+          const EDIT_RAG_SEARCH_DIRECTIVE = 'Search the workspace index when a relevant story continuity, character, setting, or lore detail is missing or ambiguous in the supplied edit context. Ask through the questionnaire for unresolved material ambiguity rather than guessing a continuity-critical fact.'
+          const writerPieces: ContextPiece[] = [
+            { tag: 'prompt', role: 'system', content: gen.system },
+            { tag: 'files', role: 'user', content: gen.files ?? '' },
+            { tag: 'characters', role: 'user', content: characterMessage ?? '' },
+            { tag: 'document', role: 'user', content: gen.user },
+          ]
+          const writerMsgs = assembleContext(writerPieces)
+          systemPrompt = [writerMsgs.system, CONTEXT_FILL_DIRECTIVE].filter(Boolean).join('\n\n')
           userPrompt = writerMsgs.fullUser
           const writerCache = cacheOptsForSession(
             settings,
@@ -2117,15 +2110,15 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             apiKey: client.apiKey,
           })
           const editAgentInstructions = [
-            expandedEditSystem,
-            editRagContext
-              ? 'Search the workspace index when a relevant story continuity, character, setting, or lore detail is missing or ambiguous in the supplied edit context. Ask through the questionnaire for unresolved material ambiguity rather than guessing a continuity-critical fact.'
-              : '',
+            systemPrompt,
+            editRagContext ? EDIT_RAG_SEARCH_DIRECTIVE : '',
           ].filter(Boolean).join('\n\n')
           send({
             status: 'thinking_chunk',
             stage: 'planner',
-            chunk: `${editAgentInstructions}\n\n`,
+            // UI preview only: frozen head + request framing + rag search guidance,
+            // not sent to the model.
+            chunk: `${[writerMsgs.system, expandedPromptInstruction({ request: requestMessage }), editRagContext ? EDIT_RAG_SEARCH_DIRECTIVE : ''].filter(Boolean).join('\n\n')}\n\n`,
           })
           const writerTelemetry: AssistAgentTelemetry = {
             timings: null,
@@ -2279,6 +2272,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
           })
           const chatPrompt = await loadSimplePrompt('simple-chat.md').catch(() => '')
           const chatLogs = await getWorkspaceAiLogs(ws, payload.session_id).catch(() => [])
+             const chatRagConfig = ragConfig(process.env, settings)
              const composed = await composeChatMessages({ ...payload, message: requestMessage }, {
              settings: settings,
             chatPrompt,
@@ -2286,6 +2280,14 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
             message: requestMessage,
             logs: chatLogs,
              expandedTagged: tagged,
+              // Relevance-ranked history when RAG embeddings are available;
+              // buildRankedChatHistoryMessages falls back to recency otherwise.
+              historyEmbed: chatRagConfig.enabled
+                ? createRagEmbedder(chatRagConfig, fetch, signal)
+                : undefined,
+              // Drop turns too dissimilar to the request; buildRankedChatHistoryMessages
+              // falls back to recency if the threshold clears the pool.
+              historyRankOptions: chatRagConfig.enabled ? { threshold: chatRagConfig.minimumScore } : undefined,
            })
               let ragContext = ''
               const chatRag = await createRagToolContext(
@@ -2311,36 +2313,34 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                 ragContext = recalled.context
                 send({ status: 'rag_recall', state: ragContext ? 'used' : recalled.available ? 'none' : 'unavailable', count: recalled.results.length })
               }
-           const expandedChatSystem = [
-             composed.system,
-             expandedPromptInstruction({
-               request: requestMessage,
-               context: [composed.files, composed.user, characterMessage, ragContext].filter(Boolean).join('\n\n'),
-             }),
-           ].join('\n\n')
-            const chatSystemPrompt = ragContext
-              ? `${expandedChatSystem}\n\n${ragContext}`
-             : expandedChatSystem
-           systemPrompt = chatSystemPrompt
-           const chatMsgs = assembleAssistMessages(
-             chatSystemPrompt,
-            composed.history,
-            composed.files,
-            composed.user,
-            characterMessage,
-          )
+          // ADR-002 unified ordered context: the prompt file is the frozen system
+          // head; referenced files, the lean cast, recalled RAG, and the anchor
+          // window each ship once as user pieces after the history prefix. Nothing
+          // volatile is baked into the system head, so the endpoint prefix cache
+          // reuses it across turns instead of recomputing from token 0.
+          const chatPieces: ContextPiece[] = [
+            { tag: 'prompt', role: 'system', content: composed.system },
+            { tag: 'files', role: 'user', content: composed.files ?? '' },
+            { tag: 'characters', role: 'user', content: characterMessage ?? '' },
+            { tag: 'rag', role: 'user', content: ragContext },
+            { tag: 'document', role: 'user', content: composed.user },
+          ]
+          const chatMsgs = assembleContext(chatPieces, composed.history)
+          systemPrompt = [chatMsgs.system, CONTEXT_FILL_DIRECTIVE].filter(Boolean).join('\n\n')
           userPrompt = chatMsgs.fullUser
           const chatCache = cacheOptsForSession(
             settings,
             payload.session_id,
             systemPrompt,
           )
-            send({
-             status: 'thinking_chunk',
-             stage: 'chat',
-             chunk: `${expandedChatSystem}\n\n`,
-           })
-           console.log(
+          send({
+            status: 'thinking_chunk',
+            stage: 'chat',
+            // UI preview only: the frozen head + the request/framing directive.
+            // Not sent to the model (the model gets the ordered pieces above).
+            chunk: `${[chatMsgs.system, expandedPromptInstruction({ request: requestMessage })].join('\n\n')}\n\n`,
+          })
+          console.log(
             formatCacheInfo('chat', systemPrompt, userPrompt, {
               slotId: chatCache.slotId,
             }),
@@ -2362,7 +2362,7 @@ export function runSimpleAssist(payload: SimpleAssistRequest, request: Request):
                },
               telemetry: chatTelemetry,
             },
-              instructions: expandedChatSystem,
+              instructions: systemPrompt,
               rag: await createRagToolContext(payload.active_file_path ?? payload.available_files.find(file => file.name === payload.active_filename)?.path ?? null, {
                 model: resolveAgentModel(settings, chatConfig, client.model),
                 baseUrl: client.baseUrl,
