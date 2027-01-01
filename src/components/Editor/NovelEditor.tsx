@@ -18,6 +18,7 @@ import { FileMentionExtension } from './FileMentionExtension'
 import { useCursorMenuPosition } from './useCursorMenuPosition'
 import { mentionTextFor, type ReferenceFile } from '../../lib/fileMentions'
 import { AiDiffHighlightExtension } from './AiDiffHighlightExtension'
+import { InlineCommentBlock, InlineCommentInline } from './InlineCommentExtension'
 import { reapplyHarnessHighlight } from '../../lib/applyHarnessResult'
 import {
   importImageFromUrl,
@@ -198,6 +199,8 @@ export function NovelEditor({
       Markdown.configure({ html: false, tightLists: true }),
       ...(!standalone ? [AiDiffHighlightExtension] : []),
       FileMentionExtension.configure({ excludeCurrentFile: !standalone }),
+      InlineCommentBlock,
+      InlineCommentInline,
     ],
     // Feed raw markdown — the Markdown extension parses it natively
     content: content || '',
