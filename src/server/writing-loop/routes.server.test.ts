@@ -1,0 +1,139 @@
+// @vitest-environment node
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  service: {
+    create: vi.fn(),
+    list: vi.fn(),
+    get: vi.fn(),
+    cancel: vi.fn(),
+    acceptCurrent: vi.fn(),
+    reject: vi.fn(),
+    draft: vi.fn(),
+    events: vi.fn(),
+    resume: vi.fn(),
+    reschedule: vi.fn(),
+    retry: vi.fn(),
+  },
+}))
+
+vi.mock('../../server/writing-loop/runtime.server', () => ({
+  loopServiceForRequest: vi.fn(async () => mocks.service),
+}))
+
+import { Route as LoopsRoute } from '../../routes/api.loops'
+import { Route as LoopRoute } from '../../routes/api.loops.$id'
+import { Route as EventsRoute } from '../../routes/api.loops.$id.events'
+import { Route as DraftRoute } from '../../routes/api.loops.$id.draft'
+import { Route as CancelRoute } from '../../routes/api.loops.$id.cancel'
+import { Route as ResumeRoute } from '../../routes/api.loops.$id.resume'
+import { Route as AcceptRoute } from '../../routes/api.loops.$id.accept'
+import { Route as RejectRoute } from '../../routes/api.loops.$id.reject'
+
+type Handler = (context: never) => Promise<Response>
+
+function handlers(route: unknown): Record<string, Handler> {
+  return (route as { options: { server: { handlers: Record<string, Handler> } } }).options.server.handlers
+}
+
+function request(path: string, method = 'GET', body?: unknown): Request {
+  return new Request(`http://localhost/api/${path}`, {
+    method,
+    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+}
+
+function context(req: Request, params: Record<string, string> = {}): never {
+  return { request: req, params } as never
+}
+
+afterEach(() => vi.clearAllMocks())
+
+describe('Writing Loop routes', () => {
+  it('lists loops and creates a scheduled loop', async () => {
+    mocks.service.list.mockResolvedValue([{ id: 'loop-a' }])
+    mocks.service.create.mockResolvedValue({ job: { id: 'loop-a' }, scheduled: true })
+
+    const listResponse = await handlers(LoopsRoute).GET(context(request('loops')))
+    expect(listResponse.status).toBe(200)
+    expect(await listResponse.json()).toEqual({ jobs: [{ id: 'loop-a' }] })
+
+    const createResponse = await handlers(LoopsRoute).POST(context(request('loops', 'POST', {
+      artifactPath: 'chapters/01.md',
+      brief: 'Clarify the opening.',
+      schedule: { kind: 'once', at: '2027-01-02T00:00:00.000Z', timezone: 'UTC' },
+    })))
+    expect(createResponse.status).toBe(201)
+    expect(mocks.service.create).toHaveBeenCalledWith(expect.objectContaining({
+      artifactPath: 'chapters/01.md',
+      brief: 'Clarify the opening.',
+    }))
+  })
+
+  it('maps service validation failures to a client error', async () => {
+    mocks.service.create.mockRejectedValue(new Error('Artifact must be Markdown.'))
+    const response = await handlers(LoopsRoute).POST(context(request('loops', 'POST', {
+      artifactPath: 'chapters/01.txt', brief: 'Brief',
+    })))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ detail: 'Artifact must be Markdown.' })
+  })
+
+  it('returns job detail and draft; missing jobs return 404', async () => {
+    mocks.service.get.mockResolvedValue({ id: 'loop-a' })
+    mocks.service.draft.mockResolvedValue({ content: 'draft' })
+    const response = await handlers(LoopRoute).GET(context(request('loops/loop-a'), { id: 'loop-a' }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ job: { id: 'loop-a' }, draft: { content: 'draft' } })
+
+    mocks.service.get.mockResolvedValue(null)
+    const missing = await handlers(LoopRoute).GET(context(request('loops/missing'), { id: 'missing' }))
+    expect(missing.status).toBe(404)
+  })
+
+  it('serves an SSE response and tails events after the requested sequence', async () => {
+    mocks.service.events.mockResolvedValueOnce([{ seq: 7, type: 'status', at: 'now', payload: { status: 'ready' } }])
+    const response = await handlers(EventsRoute).GET(context(request('loops/loop-a/events?after=6'), { id: 'loop-a' }))
+    expect(response.headers.get('content-type')).toContain('text/event-stream')
+    const reader = response.body?.getReader()
+    const chunk = await reader?.read()
+    expect(new TextDecoder().decode(chunk?.value)).toContain('"seq":7')
+    await reader?.cancel()
+    expect(mocks.service.events).toHaveBeenCalledWith('loop-a', 6)
+  })
+
+  it('forwards cancel, resume, accept, and reject requests', async () => {
+    mocks.service.cancel.mockResolvedValue(undefined)
+    mocks.service.resume.mockResolvedValue({ id: 'loop-a', status: 'queued' })
+    mocks.service.get.mockResolvedValue({ id: 'loop-a' })
+    mocks.service.acceptCurrent.mockResolvedValue({ status: 'merged', merged: 'draft', conflicts: 0 })
+    mocks.service.reject.mockResolvedValue(undefined)
+
+    const cancelled = await handlers(CancelRoute).POST(context(request('loops/loop-a/cancel', 'POST'), { id: 'loop-a' }))
+    const resumed = await handlers(ResumeRoute).POST(context(request('loops/loop-a/resume', 'POST', { answer: 'Take option B.' }), { id: 'loop-a' }))
+    const accepted = await handlers(AcceptRoute).POST(context(request('loops/loop-a/accept', 'POST', {}), { id: 'loop-a' }))
+    const rejected = await handlers(RejectRoute).POST(context(request('loops/loop-a/reject', 'POST'), { id: 'loop-a' }))
+
+    expect(cancelled.status).toBe(200)
+    expect(resumed.status).toBe(200)
+    expect(accepted.status).toBe(200)
+    expect(rejected.status).toBe(200)
+    expect(mocks.service.resume).toHaveBeenCalledWith('loop-a', 'Take option B.')
+    expect(mocks.service.acceptCurrent).toHaveBeenCalledWith('loop-a')
+  })
+
+  it('returns conflict responses without applying the merge', async () => {
+    mocks.service.get.mockResolvedValue({ id: 'loop-a' })
+    mocks.service.acceptCurrent.mockResolvedValue({ status: 'conflict', merged: 'partial', conflicts: 1, hunks: [] })
+    const response = await handlers(AcceptRoute).POST(context(request('loops/loop-a/accept', 'POST', {}), { id: 'loop-a' }))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ requiresResolution: true, conflicts: 1 })
+  })
+
+  it('returns 404 when a draft is absent', async () => {
+    mocks.service.draft.mockResolvedValue(null)
+    const response = await handlers(DraftRoute).GET(context(request('loops/missing/draft'), { id: 'missing' }))
+    expect(response.status).toBe(404)
+  })
+})

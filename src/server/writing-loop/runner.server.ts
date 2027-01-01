@@ -19,7 +19,7 @@ export interface RunnerDeps {
   promptDir?: string
   llm: LlmFn
   modelRef(role: string): string | undefined
-  store: EngineDeps['store'] & { listDueScheduled(): Promise<LoopJob[]> }
+  store: EngineDeps['store']
 }
 
 /** In-memory draft holder so the engine and tools see the same version. */
@@ -27,6 +27,22 @@ class DraftState {
   private map = new Map<string, string>()
   get(rel: string) { return this.map.get(rel) ?? '' }
   set(rel: string, text: string) { this.map.set(rel, text) }
+}
+
+class RunnerAbortRegistry {
+  private readonly controllers = new Map<string, AbortController>()
+
+  get(jobId: string): AbortController {
+    const existing = this.controllers.get(jobId)
+    if (existing) return existing
+    const controller = new AbortController()
+    this.controllers.set(jobId, controller)
+    return controller
+  }
+
+  release(jobId: string): void {
+    this.controllers.delete(jobId)
+  }
 }
 
 /** Read + hash the live source at loop start. */
@@ -37,11 +53,17 @@ async function loadSource(workspaceDir: string, relPath: string): Promise<{ text
 
 export class LoopRunner {
   private deps: RunnerDeps
+  private readonly abortRegistry = new RunnerAbortRegistry()
   constructor(deps: RunnerDeps) {
     this.deps = deps
   }
 
   async runJob(job: LoopJob, signal?: AbortSignal): Promise<LoopOutcome> {
+    const controller = this.abortRegistry.get(job.id)
+    const abortFromCaller = () => controller.abort(signal?.reason)
+    signal?.addEventListener('abort', abortFromCaller, { once: true })
+
+    try {
     const src = await loadSource(this.deps.workspaceDir, job.artifactPath)
     const drafts = new DraftState()
     drafts.set(job.artifactPath, src.text)
@@ -82,13 +104,16 @@ export class LoopRunner {
       },
     }
     const engine = new WritingLoopEngine(engineDeps)
-    return engine.run(job.id, signal)
+    return await engine.run(job.id, controller.signal)
+    } finally {
+      signal?.removeEventListener('abort', abortFromCaller)
+      this.abortRegistry.release(job.id)
+    }
   }
 
-  /** Scan the DB for due/scheduled jobs on startup and resume them. */
-  async recover(claimAndRun: (job: LoopJob) => Promise<void>): Promise<void> {
-    const due = await this.deps.store.listDueScheduled()
-    for (const job of due) {
+  /** Recover jobs selected by the service/store during startup. */
+  async recover(jobs: LoopJob[], claimAndRun: (job: LoopJob) => Promise<void>): Promise<void> {
+    for (const job of jobs) {
       try {
         await claimAndRun(job)
       } catch (e) {

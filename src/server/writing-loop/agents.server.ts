@@ -14,6 +14,7 @@ import {
   ReviewReportSchema,
   CharacterSimReportSchema,
 } from './schemas'
+import { cleanRead } from '../../lib/skills/cleanRead'
 
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -94,14 +95,17 @@ export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
       const brief = await opts.rolePrompt('loop-brief.md')
       // Reader-sim / cold-reader get NO tools (blind). Critics/writers get scoped
       // tools. The blind guarantee is enforced here, not by the model.
-      const toolSet = input.blind ? {} : opts.toolsForRole(input.role)
+      const toolSet = input.blind || input.role === 'character-sim' ? {} : opts.toolsForRole(input.role)
       const system = `${brief}\n\n---\n${rolePrompt}`
 
       let payload = ''
+      const draftText = input.blind
+        ? cleanRead(input.snapshot?.text ?? input.draftText ?? '', { mode: input.role === 'cold-reader' ? 'focus' : 'prose' })
+        : input.snapshot?.text ?? input.draftText
       if (input.snapshot) {
-        payload = `--- DRAFT (this exact version; all reviewers must see the same) ---\n${input.snapshot.text}`
-      } else if (input.draftText) {
-        payload = `--- DRAFT ---\n${input.draftText}`
+        payload = `--- DRAFT (this exact version; all reviewers must see the same) ---\n${draftText ?? ''}`
+      } else if (draftText) {
+        payload = `--- DRAFT ---\n${draftText}`
       }
       if (input.findings && input.findings.length) {
         payload += `\n\n--- FINDINGS TO REPAIR ---\n${input.findings.map((f) => `- [${f.severity ?? 'warning'}] ${f.defect}` + (f.consequence ? ` → ${f.consequence}` : '')).join('\n')}`
@@ -127,7 +131,21 @@ export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
 
       // Reviewing roles: expect a JSON report.
       const report = parseReport(input.role, text)
-      if (report) return { role: input.role, ok: true, report }
+      if (report) {
+        if (report.needsInput) {
+          return {
+            role: input.role,
+            ok: true,
+            report,
+            needsInput: {
+              question: report.needsInput.question,
+              options: report.needsInput.options ?? [],
+              blocking: true,
+            },
+          }
+        }
+        return { role: input.role, ok: true, report }
+      }
       // Fallback: unstructured — surface the raw text as a summary finding.
       return {
         role: input.role,

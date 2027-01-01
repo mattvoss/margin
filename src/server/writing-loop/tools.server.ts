@@ -32,6 +32,11 @@ function relError(path: string): string {
 
 /** Resolve a workspace-relative path to an absolute one, refusing traversal. */
 export function resolveWorkspaceFile(workspaceDir: string, relPath: string): string {
+  const normalized = relPath.replace(/\\/g, '/')
+  if (!normalized || normalized.split('/').some((part) => part.startsWith('.'))) {
+    throw new Error('Hidden workspace paths are not available to loop agents.')
+  }
+
   const abs = resolve(workspaceDir, relPath)
   const root = resolve(workspaceDir)
   if (!(abs === root || abs.startsWith(root + '/'))) throw new Error(relError(relPath))

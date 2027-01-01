@@ -12,7 +12,7 @@
  * data root, so there is no per-workspace DB file here.
  */
 import { DuckDBInstance, type DuckDBConnection, type DuckDBValue } from '@duckdb/node-api'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { DATA_ROOT } from '../env.server'
 
 export type LoopStatus =
@@ -46,6 +46,7 @@ export interface LoopJobInput {
   nextRunAt?: string | null
   sourceHash: string
   draftRoot: string
+  baseSnapshotPath?: string | null
   configJson?: string
   modelRefs?: Record<string, string>
 }
@@ -67,6 +68,7 @@ export interface LoopJob {
   nextRunAt: string | null
   sourceHash: string
   draftRoot: string
+  baseSnapshotPath?: string | null
   configJson: string | null
   modelRefs: Record<string, string>
   stopReason: string | null
@@ -103,6 +105,7 @@ CREATE TABLE IF NOT EXISTS loop_jobs (
   next_run_at TIMESTAMP,
   source_hash VARCHAR NOT NULL,
   draft_root VARCHAR NOT NULL,
+  base_snapshot_path VARCHAR,
   config_json VARCHAR,
   model_refs VARCHAR NOT NULL DEFAULT '{}',
   stop_reason VARCHAR,
@@ -194,12 +197,40 @@ const MIGRATIONS: Array<{ version: number; sql: string }> = [
   // Version 1 is the initial schema defined in SCHEMA above; there are no
   // subsequent migrations yet. Future schema changes append entries here.
   { version: 1, sql: '' },
+  { version: 2, sql: 'ALTER TABLE loop_jobs ADD COLUMN IF NOT EXISTS base_snapshot_path VARCHAR' },
 ]
 
-interface LoopStore {
+export interface LoopStore {
   all<T extends Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T[]>
   run(sql: string, ...params: unknown[]): Promise<void>
   close(): Promise<void>
+}
+
+export interface LoopStoreSession extends LoopStore {
+  getJob(id: string): Promise<LoopJob | null>
+  listDueScheduled(): Promise<LoopJob[]>
+}
+
+const dbQueues = new Map<string, Promise<unknown>>()
+
+/** Serialize complete store sessions by database path. */
+export async function withLoopStoreSession<T>(path: string, operation: (store: LoopStoreSession) => Promise<T>): Promise<T> {
+  const key = resolve(path)
+  const previous = dbQueues.get(key) ?? Promise.resolve()
+  const task = previous.catch(() => undefined).then(async () => {
+    const store = await openLoopStoreSession(key)
+    try {
+      return await operation(store)
+    } finally {
+      await store.close()
+    }
+  })
+  dbQueues.set(key, task)
+  const release = () => {
+    if (dbQueues.get(key) === task) dbQueues.delete(key)
+  }
+  task.then(release, release)
+  return task
 }
 
 export function loopsDbPath(dataRoot: string = DATA_ROOT): string {
@@ -245,6 +276,34 @@ export async function openLoopStore(path: string = loopsDbPath()): Promise<LoopS
   }
 }
 
+/** Open a loop store with the common typed job queries required by services. */
+export async function openLoopStoreSession(path: string = loopsDbPath()): Promise<LoopStoreSession> {
+  const store = await openLoopStore(path)
+
+  return {
+    ...store,
+    async getJob(id) {
+      return getLoopJob(store, id)
+    },
+    async listDueScheduled() {
+      const rows = await store.all<{ id: string }>(
+        `SELECT id FROM loop_jobs
+         WHERE status IN ('scheduled', 'missed') AND next_run_at <= ?
+         ORDER BY next_run_at ASC`,
+        new Date().toISOString(),
+      )
+      const jobs: LoopJob[] = []
+
+      for (const row of rows) {
+        const job = await getLoopJob(store, row.id)
+        if (job) jobs.push(job)
+      }
+
+      return jobs
+    },
+  }
+}
+
 const queues = new Map<string, Promise<unknown>>()
 
 export function withLoopStore<T>(databasePath: string, fn: (store: LoopStore) => Promise<T>): Promise<T> {
@@ -269,14 +328,14 @@ export async function createLoopJob(store: LoopStore, job: LoopJobInput & { now?
   const cols = [
     'id', 'workspace_id', 'artifact_path', 'artifact_type', 'status', 'brief', 'fixed', 'open',
     'target_reader', 'round_cap', 'schedule_kind', 'cron_expr', 'timezone', 'next_run_at',
-    'source_hash', 'draft_root', 'config_json', 'model_refs', 'created_at', 'updated_at',
+    'source_hash', 'draft_root', 'base_snapshot_path', 'config_json', 'model_refs', 'created_at', 'updated_at',
   ]
   const values = [
     job.id, job.workspaceId, job.artifactPath, job.artifactType,
     job.scheduleKind === 'now' ? 'queued' : 'scheduled',
     job.brief, job.fixed ?? '', job.open ?? '', job.targetReader ?? '',
     job.roundCap, job.scheduleKind, job.cronExpr ?? null, job.timezone, job.nextRunAt ?? null,
-    job.sourceHash, job.draftRoot, job.configJson ?? null,
+    job.sourceHash, job.draftRoot, job.baseSnapshotPath ?? null, job.configJson ?? null,
     JSON.stringify(job.modelRefs ?? {}), now, now,
   ]
   await store.run(
@@ -287,10 +346,10 @@ export async function createLoopJob(store: LoopStore, job: LoopJobInput & { now?
 
 export async function getLoopJob(store: LoopStore, id: string): Promise<LoopJob | null> {
   const rows = await store.all<{
-    id: string; workspace_id: string; artifact_path: string; artifact_type: string; status: string;
-    brief: string; fixed: string; open: string; target_reader: string; round_cap: number;
-    schedule_kind: string; cron_expr: string | null; timezone: string; next_run_at: string | null;
-    source_hash: string; draft_root: string; config_json: string | null; model_refs: string;
+  id: string; workspace_id: string; artifact_path: string; artifact_type: string; status: string;
+  brief: string; fixed: string; open: string; target_reader: string; round_cap: number;
+  schedule_kind: string; cron_expr: string | null; timezone: string; next_run_at: string | null;
+  source_hash: string; draft_root: string; base_snapshot_path: string | null; config_json: string | null; model_refs: string;
     stop_reason: string | null; created_at: string; updated_at: string; started_at: string | null;
     finished_at: string | null; attempt_count: number
   }>(`SELECT * FROM loop_jobs WHERE id = ?`, id)
@@ -314,7 +373,7 @@ export async function listLoopJobs(store: LoopStore, filters: {
     id: string; workspace_id: string; artifact_path: string; artifact_type: string; status: string;
     brief: string; fixed: string; open: string; target_reader: string; round_cap: number;
     schedule_kind: string; cron_expr: string | null; timezone: string; next_run_at: string | null;
-    source_hash: string; draft_root: string; config_json: string | null; model_refs: string;
+    source_hash: string; draft_root: string; base_snapshot_path: string | null; config_json: string | null; model_refs: string;
     stop_reason: string | null; created_at: string; updated_at: string; started_at: string | null;
     finished_at: string | null; attempt_count: number
   }>(`SELECT * FROM loop_jobs ${clause} ORDER BY updated_at DESC`, ...params)
@@ -366,7 +425,11 @@ export async function claimDueJob(store: LoopStore, at: string): Promise<LoopJob
   return getLoopJob(store, id)
 }
 
-export async function appendEvent(store: LoopStore, loopId: string, type: string, payload: Record<string, unknown> = {}): Promise<number> {
+const eventQueues = new Map<string, Promise<unknown>>()
+
+export function appendEvent(store: LoopStore, loopId: string, type: string, payload: Record<string, unknown> = {}): Promise<number> {
+  const previous = eventQueues.get(loopId) ?? Promise.resolve()
+  const task = previous.catch(() => undefined).then(async () => {
   const seqRow = await store.all<{ seq: number }>(
     `SELECT coalesce(max(seq), 0) AS seq FROM loop_events WHERE loop_id = ?`,
     loopId,
@@ -377,6 +440,13 @@ export async function appendEvent(store: LoopStore, loopId: string, type: string
     loopId, seq, type, JSON.stringify(payload),
   )
   return seq
+  })
+  eventQueues.set(loopId, task)
+  const release = () => {
+    if (eventQueues.get(loopId) === task) eventQueues.delete(loopId)
+  }
+  task.then(release, release)
+  return task
 }
 
 export async function readEvents(store: LoopStore, loopId: string, after = 0): Promise<LoopEvent[]> {
@@ -469,6 +539,7 @@ function jobRowToModel(row: Record<string, unknown>): LoopJob {
     nextRunAt: row.next_run_at == null ? null : String(row.next_run_at),
     sourceHash: String(row.source_hash),
     draftRoot: String(row.draft_root),
+    baseSnapshotPath: row.base_snapshot_path == null ? null : String(row.base_snapshot_path),
     configJson: row.config_json == null ? null : String(row.config_json),
     modelRefs: parseJson(row.model_refs),
     stopReason: row.stop_reason == null ? null : String(row.stop_reason),

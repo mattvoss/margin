@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ApiHarnessesRouteImport } from './routes/api.harnesses'
+import { Route as ApiLoopsRouteImport } from './routes/api.loops'
 import { Route as ApiSettingsRouteImport } from './routes/api.settings'
 import { Route as ApiAssistCharactersRouteImport } from './routes/api.assist.characters'
 import { Route as ApiAssistPostProcessRouteImport } from './routes/api.assist.post-process'
@@ -20,6 +21,7 @@ import { Route as ApiImagesGenerateRouteImport } from './routes/api.images.gener
 import { Route as ApiImagesLogsRouteImport } from './routes/api.images.logs'
 import { Route as ApiImagesRevealRouteImport } from './routes/api.images.reveal'
 import { Route as ApiImagesStylesRouteImport } from './routes/api.images.styles'
+import { Route as ApiLoopsIdRouteImport } from './routes/api.loops.$id'
 import { Route as ApiRagSearchRouteImport } from './routes/api.rag.search'
 import { Route as ApiSettingsEnvDefaultRouteImport } from './routes/api.settings.env-default'
 import { Route as ApiSettingsTestEndpointRouteImport } from './routes/api.settings.test-endpoint'
@@ -42,6 +44,12 @@ import { Route as ApiAssistSimpleLogsRouteImport } from './routes/api.assist.sim
 import { Route as ApiHarnessesIdModelsRouteImport } from './routes/api.harnesses.$id.models'
 import { Route as ApiImagesComfyAnalyzeRouteImport } from './routes/api.images.comfy.analyze'
 import { Route as ApiImagesLogsSplatRouteImport } from './routes/api.images.logs.$'
+import { Route as ApiLoopsIdAcceptRouteImport } from './routes/api.loops.$id.accept'
+import { Route as ApiLoopsIdCancelRouteImport } from './routes/api.loops.$id.cancel'
+import { Route as ApiLoopsIdDraftRouteImport } from './routes/api.loops.$id.draft'
+import { Route as ApiLoopsIdEventsRouteImport } from './routes/api.loops.$id.events'
+import { Route as ApiLoopsIdRejectRouteImport } from './routes/api.loops.$id.reject'
+import { Route as ApiLoopsIdResumeRouteImport } from './routes/api.loops.$id.resume'
 import { Route as ApiWorkspaceFilesSplatRouteImport } from './routes/api.workspace.files.$'
 import { Route as ApiWorkspaceFoldersSplatRouteImport } from './routes/api.workspace.folders.$'
 import { Route as ApiWorkspaceMediaSplatRouteImport } from './routes/api.workspace.media.$'
@@ -58,6 +66,11 @@ const IndexRoute = IndexRouteImport.update({
 const ApiHarnessesRoute = ApiHarnessesRouteImport.update({
   id: '/api/harnesses',
   path: '/api/harnesses',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiLoopsRoute = ApiLoopsRouteImport.update({
+  id: '/api/loops',
+  path: '/api/loops',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiSettingsRoute = ApiSettingsRouteImport.update({
@@ -104,6 +117,11 @@ const ApiImagesStylesRoute = ApiImagesStylesRouteImport.update({
   id: '/api/images/styles',
   path: '/api/images/styles',
   getParentRoute: () => rootRouteImport,
+} as any)
+const ApiLoopsIdRoute = ApiLoopsIdRouteImport.update({
+  id: '/$id',
+  path: '/$id',
+  getParentRoute: () => ApiLoopsRoute,
 } as any)
 const ApiRagSearchRoute = ApiRagSearchRouteImport.update({
   id: '/api/rag/search',
@@ -216,6 +234,36 @@ const ApiImagesLogsSplatRoute = ApiImagesLogsSplatRouteImport.update({
   path: '/$',
   getParentRoute: () => ApiImagesLogsRoute,
 } as any)
+const ApiLoopsIdAcceptRoute = ApiLoopsIdAcceptRouteImport.update({
+  id: '/accept',
+  path: '/accept',
+  getParentRoute: () => ApiLoopsIdRoute,
+} as any)
+const ApiLoopsIdCancelRoute = ApiLoopsIdCancelRouteImport.update({
+  id: '/cancel',
+  path: '/cancel',
+  getParentRoute: () => ApiLoopsIdRoute,
+} as any)
+const ApiLoopsIdDraftRoute = ApiLoopsIdDraftRouteImport.update({
+  id: '/draft',
+  path: '/draft',
+  getParentRoute: () => ApiLoopsIdRoute,
+} as any)
+const ApiLoopsIdEventsRoute = ApiLoopsIdEventsRouteImport.update({
+  id: '/events',
+  path: '/events',
+  getParentRoute: () => ApiLoopsIdRoute,
+} as any)
+const ApiLoopsIdRejectRoute = ApiLoopsIdRejectRouteImport.update({
+  id: '/reject',
+  path: '/reject',
+  getParentRoute: () => ApiLoopsIdRoute,
+} as any)
+const ApiLoopsIdResumeRoute = ApiLoopsIdResumeRouteImport.update({
+  id: '/resume',
+  path: '/resume',
+  getParentRoute: () => ApiLoopsIdRoute,
+} as any)
 const ApiWorkspaceFilesSplatRoute = ApiWorkspaceFilesSplatRouteImport.update({
   id: '/$',
   path: '/$',
@@ -259,6 +307,7 @@ const ApiAssistSimpleStopSplatRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/api/harnesses': typeof ApiHarnessesRouteWithChildren
+  '/api/loops': typeof ApiLoopsRouteWithChildren
   '/api/settings': typeof ApiSettingsRouteWithChildren
   '/api/assist/characters': typeof ApiAssistCharactersRoute
   '/api/assist/post-process': typeof ApiAssistPostProcessRoute
@@ -268,6 +317,7 @@ export interface FileRoutesByFullPath {
   '/api/images/logs': typeof ApiImagesLogsRouteWithChildren
   '/api/images/reveal': typeof ApiImagesRevealRoute
   '/api/images/styles': typeof ApiImagesStylesRoute
+  '/api/loops/$id': typeof ApiLoopsIdRouteWithChildren
   '/api/rag/search': typeof ApiRagSearchRoute
   '/api/settings/env-default': typeof ApiSettingsEnvDefaultRoute
   '/api/settings/test-endpoint': typeof ApiSettingsTestEndpointRoute
@@ -289,6 +339,12 @@ export interface FileRoutesByFullPath {
   '/api/harnesses/$id/models': typeof ApiHarnessesIdModelsRoute
   '/api/images/comfy/analyze': typeof ApiImagesComfyAnalyzeRoute
   '/api/images/logs/$': typeof ApiImagesLogsSplatRoute
+  '/api/loops/$id/accept': typeof ApiLoopsIdAcceptRoute
+  '/api/loops/$id/cancel': typeof ApiLoopsIdCancelRoute
+  '/api/loops/$id/draft': typeof ApiLoopsIdDraftRoute
+  '/api/loops/$id/events': typeof ApiLoopsIdEventsRoute
+  '/api/loops/$id/reject': typeof ApiLoopsIdRejectRoute
+  '/api/loops/$id/resume': typeof ApiLoopsIdResumeRoute
   '/api/workspace/files/$': typeof ApiWorkspaceFilesSplatRoute
   '/api/workspace/folders/$': typeof ApiWorkspaceFoldersSplatRoute
   '/api/workspace/media/$': typeof ApiWorkspaceMediaSplatRoute
@@ -301,6 +357,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/api/harnesses': typeof ApiHarnessesRouteWithChildren
+  '/api/loops': typeof ApiLoopsRouteWithChildren
   '/api/settings': typeof ApiSettingsRouteWithChildren
   '/api/assist/characters': typeof ApiAssistCharactersRoute
   '/api/assist/post-process': typeof ApiAssistPostProcessRoute
@@ -310,6 +367,7 @@ export interface FileRoutesByTo {
   '/api/images/logs': typeof ApiImagesLogsRouteWithChildren
   '/api/images/reveal': typeof ApiImagesRevealRoute
   '/api/images/styles': typeof ApiImagesStylesRoute
+  '/api/loops/$id': typeof ApiLoopsIdRouteWithChildren
   '/api/rag/search': typeof ApiRagSearchRoute
   '/api/settings/env-default': typeof ApiSettingsEnvDefaultRoute
   '/api/settings/test-endpoint': typeof ApiSettingsTestEndpointRoute
@@ -331,6 +389,12 @@ export interface FileRoutesByTo {
   '/api/harnesses/$id/models': typeof ApiHarnessesIdModelsRoute
   '/api/images/comfy/analyze': typeof ApiImagesComfyAnalyzeRoute
   '/api/images/logs/$': typeof ApiImagesLogsSplatRoute
+  '/api/loops/$id/accept': typeof ApiLoopsIdAcceptRoute
+  '/api/loops/$id/cancel': typeof ApiLoopsIdCancelRoute
+  '/api/loops/$id/draft': typeof ApiLoopsIdDraftRoute
+  '/api/loops/$id/events': typeof ApiLoopsIdEventsRoute
+  '/api/loops/$id/reject': typeof ApiLoopsIdRejectRoute
+  '/api/loops/$id/resume': typeof ApiLoopsIdResumeRoute
   '/api/workspace/files/$': typeof ApiWorkspaceFilesSplatRoute
   '/api/workspace/folders/$': typeof ApiWorkspaceFoldersSplatRoute
   '/api/workspace/media/$': typeof ApiWorkspaceMediaSplatRoute
@@ -344,6 +408,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/api/harnesses': typeof ApiHarnessesRouteWithChildren
+  '/api/loops': typeof ApiLoopsRouteWithChildren
   '/api/settings': typeof ApiSettingsRouteWithChildren
   '/api/assist/characters': typeof ApiAssistCharactersRoute
   '/api/assist/post-process': typeof ApiAssistPostProcessRoute
@@ -353,6 +418,7 @@ export interface FileRoutesById {
   '/api/images/logs': typeof ApiImagesLogsRouteWithChildren
   '/api/images/reveal': typeof ApiImagesRevealRoute
   '/api/images/styles': typeof ApiImagesStylesRoute
+  '/api/loops/$id': typeof ApiLoopsIdRouteWithChildren
   '/api/rag/search': typeof ApiRagSearchRoute
   '/api/settings/env-default': typeof ApiSettingsEnvDefaultRoute
   '/api/settings/test-endpoint': typeof ApiSettingsTestEndpointRoute
@@ -374,6 +440,12 @@ export interface FileRoutesById {
   '/api/harnesses/$id/models': typeof ApiHarnessesIdModelsRoute
   '/api/images/comfy/analyze': typeof ApiImagesComfyAnalyzeRoute
   '/api/images/logs/$': typeof ApiImagesLogsSplatRoute
+  '/api/loops/$id/accept': typeof ApiLoopsIdAcceptRoute
+  '/api/loops/$id/cancel': typeof ApiLoopsIdCancelRoute
+  '/api/loops/$id/draft': typeof ApiLoopsIdDraftRoute
+  '/api/loops/$id/events': typeof ApiLoopsIdEventsRoute
+  '/api/loops/$id/reject': typeof ApiLoopsIdRejectRoute
+  '/api/loops/$id/resume': typeof ApiLoopsIdResumeRoute
   '/api/workspace/files/$': typeof ApiWorkspaceFilesSplatRoute
   '/api/workspace/folders/$': typeof ApiWorkspaceFoldersSplatRoute
   '/api/workspace/media/$': typeof ApiWorkspaceMediaSplatRoute
@@ -388,6 +460,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/api/harnesses'
+    | '/api/loops'
     | '/api/settings'
     | '/api/assist/characters'
     | '/api/assist/post-process'
@@ -397,6 +470,7 @@ export interface FileRouteTypes {
     | '/api/images/logs'
     | '/api/images/reveal'
     | '/api/images/styles'
+    | '/api/loops/$id'
     | '/api/rag/search'
     | '/api/settings/env-default'
     | '/api/settings/test-endpoint'
@@ -418,6 +492,12 @@ export interface FileRouteTypes {
     | '/api/harnesses/$id/models'
     | '/api/images/comfy/analyze'
     | '/api/images/logs/$'
+    | '/api/loops/$id/accept'
+    | '/api/loops/$id/cancel'
+    | '/api/loops/$id/draft'
+    | '/api/loops/$id/events'
+    | '/api/loops/$id/reject'
+    | '/api/loops/$id/resume'
     | '/api/workspace/files/$'
     | '/api/workspace/folders/$'
     | '/api/workspace/media/$'
@@ -430,6 +510,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/api/harnesses'
+    | '/api/loops'
     | '/api/settings'
     | '/api/assist/characters'
     | '/api/assist/post-process'
@@ -439,6 +520,7 @@ export interface FileRouteTypes {
     | '/api/images/logs'
     | '/api/images/reveal'
     | '/api/images/styles'
+    | '/api/loops/$id'
     | '/api/rag/search'
     | '/api/settings/env-default'
     | '/api/settings/test-endpoint'
@@ -460,6 +542,12 @@ export interface FileRouteTypes {
     | '/api/harnesses/$id/models'
     | '/api/images/comfy/analyze'
     | '/api/images/logs/$'
+    | '/api/loops/$id/accept'
+    | '/api/loops/$id/cancel'
+    | '/api/loops/$id/draft'
+    | '/api/loops/$id/events'
+    | '/api/loops/$id/reject'
+    | '/api/loops/$id/resume'
     | '/api/workspace/files/$'
     | '/api/workspace/folders/$'
     | '/api/workspace/media/$'
@@ -472,6 +560,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/api/harnesses'
+    | '/api/loops'
     | '/api/settings'
     | '/api/assist/characters'
     | '/api/assist/post-process'
@@ -481,6 +570,7 @@ export interface FileRouteTypes {
     | '/api/images/logs'
     | '/api/images/reveal'
     | '/api/images/styles'
+    | '/api/loops/$id'
     | '/api/rag/search'
     | '/api/settings/env-default'
     | '/api/settings/test-endpoint'
@@ -502,6 +592,12 @@ export interface FileRouteTypes {
     | '/api/harnesses/$id/models'
     | '/api/images/comfy/analyze'
     | '/api/images/logs/$'
+    | '/api/loops/$id/accept'
+    | '/api/loops/$id/cancel'
+    | '/api/loops/$id/draft'
+    | '/api/loops/$id/events'
+    | '/api/loops/$id/reject'
+    | '/api/loops/$id/resume'
     | '/api/workspace/files/$'
     | '/api/workspace/folders/$'
     | '/api/workspace/media/$'
@@ -515,6 +611,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ApiHarnessesRoute: typeof ApiHarnessesRouteWithChildren
+  ApiLoopsRoute: typeof ApiLoopsRouteWithChildren
   ApiSettingsRoute: typeof ApiSettingsRouteWithChildren
   ApiAssistCharactersRoute: typeof ApiAssistCharactersRoute
   ApiAssistPostProcessRoute: typeof ApiAssistPostProcessRoute
@@ -556,6 +653,13 @@ declare module '@tanstack/react-router' {
       path: '/api/harnesses'
       fullPath: '/api/harnesses'
       preLoaderRoute: typeof ApiHarnessesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/loops': {
+      id: '/api/loops'
+      path: '/api/loops'
+      fullPath: '/api/loops'
+      preLoaderRoute: typeof ApiLoopsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/settings': {
@@ -620,6 +724,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/api/images/styles'
       preLoaderRoute: typeof ApiImagesStylesRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/api/loops/$id': {
+      id: '/api/loops/$id'
+      path: '/$id'
+      fullPath: '/api/loops/$id'
+      preLoaderRoute: typeof ApiLoopsIdRouteImport
+      parentRoute: typeof ApiLoopsRoute
     }
     '/api/rag/search': {
       id: '/api/rag/search'
@@ -775,6 +886,48 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiImagesLogsSplatRouteImport
       parentRoute: typeof ApiImagesLogsRoute
     }
+    '/api/loops/$id/accept': {
+      id: '/api/loops/$id/accept'
+      path: '/accept'
+      fullPath: '/api/loops/$id/accept'
+      preLoaderRoute: typeof ApiLoopsIdAcceptRouteImport
+      parentRoute: typeof ApiLoopsIdRoute
+    }
+    '/api/loops/$id/cancel': {
+      id: '/api/loops/$id/cancel'
+      path: '/cancel'
+      fullPath: '/api/loops/$id/cancel'
+      preLoaderRoute: typeof ApiLoopsIdCancelRouteImport
+      parentRoute: typeof ApiLoopsIdRoute
+    }
+    '/api/loops/$id/draft': {
+      id: '/api/loops/$id/draft'
+      path: '/draft'
+      fullPath: '/api/loops/$id/draft'
+      preLoaderRoute: typeof ApiLoopsIdDraftRouteImport
+      parentRoute: typeof ApiLoopsIdRoute
+    }
+    '/api/loops/$id/events': {
+      id: '/api/loops/$id/events'
+      path: '/events'
+      fullPath: '/api/loops/$id/events'
+      preLoaderRoute: typeof ApiLoopsIdEventsRouteImport
+      parentRoute: typeof ApiLoopsIdRoute
+    }
+    '/api/loops/$id/reject': {
+      id: '/api/loops/$id/reject'
+      path: '/reject'
+      fullPath: '/api/loops/$id/reject'
+      preLoaderRoute: typeof ApiLoopsIdRejectRouteImport
+      parentRoute: typeof ApiLoopsIdRoute
+    }
+    '/api/loops/$id/resume': {
+      id: '/api/loops/$id/resume'
+      path: '/resume'
+      fullPath: '/api/loops/$id/resume'
+      preLoaderRoute: typeof ApiLoopsIdResumeRouteImport
+      parentRoute: typeof ApiLoopsIdRoute
+    }
     '/api/workspace/files/$': {
       id: '/api/workspace/files/$'
       path: '/$'
@@ -837,6 +990,40 @@ const ApiHarnessesRouteChildren: ApiHarnessesRouteChildren = {
 
 const ApiHarnessesRouteWithChildren = ApiHarnessesRoute._addFileChildren(
   ApiHarnessesRouteChildren,
+)
+
+interface ApiLoopsIdRouteChildren {
+  ApiLoopsIdAcceptRoute: typeof ApiLoopsIdAcceptRoute
+  ApiLoopsIdCancelRoute: typeof ApiLoopsIdCancelRoute
+  ApiLoopsIdDraftRoute: typeof ApiLoopsIdDraftRoute
+  ApiLoopsIdEventsRoute: typeof ApiLoopsIdEventsRoute
+  ApiLoopsIdRejectRoute: typeof ApiLoopsIdRejectRoute
+  ApiLoopsIdResumeRoute: typeof ApiLoopsIdResumeRoute
+}
+
+const ApiLoopsIdRouteChildren: ApiLoopsIdRouteChildren = {
+  ApiLoopsIdAcceptRoute: ApiLoopsIdAcceptRoute,
+  ApiLoopsIdCancelRoute: ApiLoopsIdCancelRoute,
+  ApiLoopsIdDraftRoute: ApiLoopsIdDraftRoute,
+  ApiLoopsIdEventsRoute: ApiLoopsIdEventsRoute,
+  ApiLoopsIdRejectRoute: ApiLoopsIdRejectRoute,
+  ApiLoopsIdResumeRoute: ApiLoopsIdResumeRoute,
+}
+
+const ApiLoopsIdRouteWithChildren = ApiLoopsIdRoute._addFileChildren(
+  ApiLoopsIdRouteChildren,
+)
+
+interface ApiLoopsRouteChildren {
+  ApiLoopsIdRoute: typeof ApiLoopsIdRouteWithChildren
+}
+
+const ApiLoopsRouteChildren: ApiLoopsRouteChildren = {
+  ApiLoopsIdRoute: ApiLoopsIdRouteWithChildren,
+}
+
+const ApiLoopsRouteWithChildren = ApiLoopsRoute._addFileChildren(
+  ApiLoopsRouteChildren,
 )
 
 interface ApiSettingsRouteChildren {
@@ -932,6 +1119,7 @@ const ApiWorkspaceProfilesRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ApiHarnessesRoute: ApiHarnessesRouteWithChildren,
+  ApiLoopsRoute: ApiLoopsRouteWithChildren,
   ApiSettingsRoute: ApiSettingsRouteWithChildren,
   ApiAssistCharactersRoute: ApiAssistCharactersRoute,
   ApiAssistPostProcessRoute: ApiAssistPostProcessRoute,

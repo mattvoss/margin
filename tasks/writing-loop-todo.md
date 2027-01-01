@@ -173,8 +173,18 @@ Baseline gates for every phase: `npm test`, `npm run typecheck`, `npm run lint`.
         and hunks; `applyAccept` (with conflict marker) and `applyReject`.
 - [x] Tests: clean accept, concurrent-edit merge, conflict detection, reject
       cleanup, `contentHash`. (4 tests)
-- [-] API routes (`api.loops.*`) and route tests — deferred (needs executor +
-      workspace wiring).
+- [x] Align LoopStore/LoopRunner/LoopService contracts; serialize full store
+      sessions and keep a run connection open while the engine writes events.
+- [x] Add workspace-scoped LoopService: create/list/get, schedule/reschedule,
+      cancel, resume, retry, draft read, merge-accept/reject, and `.work/` gitignore.
+- [x] Add `api.loops` and `api.loops.$id` route handlers plus SSE, cancel,
+      resume, draft, accept, and reject endpoints. TanStack route tree generated.
+- [x] Service tests (6 behaviors) and route contract tests (7 scenarios).
+- [ ] Revisit stale-source/conflict UX before Phase 7 UI: preserve previews and
+      require explicit author confirmation before writing a conflict-free stale
+      rebase.
+
+**Gate:** service/route tests, typecheck, lint, build green. (PASSED)
 
 ---
 

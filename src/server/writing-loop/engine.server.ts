@@ -70,7 +70,7 @@ export class WritingLoopEngine {
         { role, artifactType: this.artifactType, brief: this.brief, blind: isBlind, ...input },
         signal,
       )
-      void this.deps.store.appendEvent(jobId, 'spawn_done', { role, ok: spawn.ok, blind: isBlind })
+      await this.deps.store.appendEvent(jobId, 'spawn_done', { role, ok: spawn.ok, blind: isBlind })
       return spawn
     }
 
@@ -137,7 +137,17 @@ export class WritingLoopEngine {
         if (report.report) {
           for (const f of report.report.findings ?? []) {
             allFindings.push(f)
-            void this.deps.store.recordFinding({ id: `${jobId}-${round}-${allFindings.length}`, loopId: jobId, roundNo: round, sourceRole: report.report?.role ?? 'unknown', severity: f.severity ?? 'note', quote: f.quote, body: f.defect, consequence: f.consequence, optionsJson: f.options ? JSON.stringify(f.options) : null })
+            await this.deps.store.recordFinding({
+              id: `${jobId}-${round}-${allFindings.length}`,
+              loopId: jobId,
+              roundNo: round,
+              sourceRole: report.report.role ?? 'unknown',
+              severity: f.severity,
+              quote: f.quote,
+              body: f.defect,
+              consequence: f.consequence,
+              optionsJson: f.options ? JSON.stringify(f.options) : undefined,
+            })
           }
         }
         if (report.needsInput) {

@@ -8,7 +8,7 @@
  *   receive full context. Role tools are scoped by the executor.
  */
 import { writeFile, mkdir } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, relative, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { cleanRead } from '../../lib/skills/cleanRead'
 import type { LoopToolDeps } from './tools.server'
@@ -50,15 +50,16 @@ export interface LoopFsInput {
 
 /** Build the concrete `LoopFs` for a loop, confined to `.work/<loopId>/`. */
 export function createLoopFs(input: LoopFsInput, draftsRootText: { get: (rel: string) => string; set: (rel: string, text: string) => void }): LoopFs {
-  const workRoot = (rel: string) => resolve(input.workspaceDir, WORK_ROOT, input.loopId, rel)
-  const draftAbs = (rel: string) => workRoot(join(DRAFTS_ROOT, rel))
-  const snapshotAbs = (round: number, rel: string) => workRoot(join('snapshots', `round-${round}`, rel))
+  const draftRoot = resolve(input.workspaceDir, WORK_ROOT, DRAFTS_ROOT, input.loopId)
+  const loopRoot = resolve(input.workspaceDir, WORK_ROOT, LOOPS_ROOT, input.loopId)
+  const draftAbs = (rel: string) => resolve(draftRoot, rel)
+  const snapshotAbs = (round: number, rel: string) => resolve(loopRoot, 'snapshots', `round-${round}`, rel)
 
   return {
     ensureWorkDirs: async () => {
-      await mkdir(draftAbs(input.sourceRelPath), { recursive: true })
-      await mkdir(workRoot(join(LOOPS_ROOT)), { recursive: true })
-      await mkdir(workRoot(join('snapshots', 'round-1')), { recursive: true })
+      await mkdir(dirname(draftAbs(input.sourceRelPath)), { recursive: true })
+      await mkdir(loopRoot, { recursive: true })
+      await mkdir(dirname(snapshotAbs(1, input.sourceRelPath)), { recursive: true })
     },
     draftPathFor: (rel) => draftAbs(rel),
     readDraft: async (rel) => draftsRootText.get(rel),
