@@ -37,14 +37,14 @@ export const HandbackSchema = z.object({
   artifactPath: z.string(),
   artifactType: z.string(),
   draftPath: z.string(),
-  stoppingReason: z.enum(['taste_only', 'round_cap', 'no_improvement', 'author_decision', 'cancelled', 'error']),
+  stoppingReason: z.enum(['taste_only', 'round_cap', 'no_improvement', 'author_decision', 'cancelled', 'error', 'needs_input']),
   roundsCompleted: z.number().int().nonnegative(),
   coverage: z
     .array(
       z.object({
         round: z.number().int(),
         roles: z.array(z.string()),
-        models: z.record(z.string()).optional(),
+         models: z.record(z.string(), z.string()).optional(),
       }),
     )
     .optional(),
@@ -74,6 +74,8 @@ export interface RoleRunResult {
   role: string
   ok: boolean
   report?: ReviewReport
+  /** For the writer role: the produced/repaired draft text. */
+  draft?: string
   needsInput?: NeedsInputResult
   error?: string
 }
