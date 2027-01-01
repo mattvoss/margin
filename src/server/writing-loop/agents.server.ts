@@ -1,0 +1,139 @@
+/**
+ * Real Writing Loop role agents built on the AI SDK.
+ *
+ * `RoleExecutor` is implemented by composing the role prompt files
+ * (`prompts/loop-*.md`) with per-role prompts, per-role tools, and an injected
+ * LLM callable. The LLM is injected (rather than imported directly) so the
+ * executor can be unit-tested with a fake model, and so the production route
+ * layer can supply a configured `generateText`/`streamText` with the active
+ * endpoint + per-role model override.
+ */
+import type { RoleExecutor } from './types'
+import type { ReviewReport } from './schemas'
+import {
+  ReviewReportSchema,
+  CharacterSimReportSchema,
+} from './schemas'
+
+interface ChatMessage {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+}
+
+export interface LlmFn {
+  /** Runs the agent turn; returns the raw model text. */
+  (input: {
+    system: string
+    messages: ChatMessage[]
+    tools: Record<string, unknown>
+    signal?: AbortSignal
+    model?: string
+  }): Promise<{ text: string }>
+}
+
+export interface ExecutorOptions {
+  llm: LlmFn
+  rolePrompt(role: string): Promise<string>
+  toolsForRole(role: string): Record<string, unknown>
+  /** Optional override of the configured model (per-role endpoint/model). */
+  modelRef(role: string): string | undefined
+}
+
+const ROLE_PROMPT_FILES: Record<string, string> = {
+  writer: 'loop-writer.md',
+  critic: 'loop-critic.md',
+  'reader-sim': 'loop-reader-sim.md',
+  'character-sim': 'loop-character-sim.md',
+  'cold-reader': 'loop-cold-reader.md',
+  preflight: 'loop-preflight.md',
+}
+
+function parseReport(role: string, text: string): ReviewReport | undefined {
+  const json = extractJson(text)
+  if (!json) return undefined
+  // character-sim reports have a different shape; accept both for the critic role.
+  const parsed = role === 'character-sim'
+    ? CharacterSimReportSchema.safeParse(json)
+    : ReviewReportSchema.safeParse(json)
+  if (parsed.success) {
+    const r = parsed.data as unknown as ReviewReport
+    if (!r.role) r.role = role
+    return r
+  }
+  return undefined
+}
+
+/** Extract the first balanced JSON object from a string. */
+function extractJson(text: string): unknown {
+  const start = text.indexOf('{')
+  if (start === -1) return null
+  let depth = 0
+  let inString = false
+  let escape = false
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]
+    if (escape) { escape = false; continue }
+    if (ch === '\\') { escape = true; continue }
+    if (ch === '"') { inString = !inString; continue }
+    if (inString) continue
+    if (ch === '{') depth++
+    else if (ch === '}') {
+      depth--
+      if (depth === 0) {
+        try { return JSON.parse(text.slice(start, i + 1)) } catch { return null }
+      }
+    }
+  }
+  return null
+}
+
+export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
+  return {
+    async run(input, signal) {
+      const rolePrompt = await opts.rolePrompt(ROLE_PROMPT_FILES[input.role] ?? 'loop-writer.md')
+      const brief = await opts.rolePrompt('loop-brief.md')
+      // Reader-sim / cold-reader get NO tools (blind). Critics/writers get scoped
+      // tools. The blind guarantee is enforced here, not by the model.
+      const toolSet = input.blind ? {} : opts.toolsForRole(input.role)
+      const system = `${brief}\n\n---\n${rolePrompt}`
+
+      let payload = ''
+      if (input.snapshot) {
+        payload = `--- DRAFT (this exact version; all reviewers must see the same) ---\n${input.snapshot.text}`
+      } else if (input.draftText) {
+        payload = `--- DRAFT ---\n${input.draftText}`
+      }
+      if (input.findings && input.findings.length) {
+        payload += `\n\n--- FINDINGS TO REPAIR ---\n${input.findings.map((f) => `- [${f.severity ?? 'warning'}] ${f.defect}` + (f.consequence ? ` → ${f.consequence}` : '')).join('\n')}`
+      }
+      const messages: ChatMessage[] = [{ role: 'system', content: system }]
+      if (payload) messages.push({ role: 'user', content: payload })
+
+      const res = await opts.llm({ system, messages, tools: toolSet, signal, model: opts.modelRef(input.role) })
+      const text = res.text
+
+      if (input.role === 'writer') {
+        // Writer may emit prose then a JSON block, or just prose. If a JSON
+        // report block is present, treat preceding text as the draft.
+        const report = parseReport('critic', text)
+        if (report) {
+          const draftMatch = text.match(/^[\s\S]*?(?=\n{2,}\{\s*"role"|\n\{\s*"role)/)
+          const draft = draftMatch ? draftMatch[0].replace(/\n{2,}$/, '\n') : ''
+          return { role: 'writer', ok: true, draft: draft || input.draftText, report }
+        }
+        // No structured report: treat the whole output as the revised draft.
+        return { role: 'writer', ok: true, draft: text.trimEnd() + '\n' }
+      }
+
+      // Reviewing roles: expect a JSON report.
+      const report = parseReport(input.role, text)
+      if (report) return { role: input.role, ok: true, report }
+      // Fallback: unstructured — surface the raw text as a summary finding.
+      return {
+        role: input.role,
+        ok: true,
+        report: { role: input.role, blind: input.blind, summary: text.trim().slice(0, 500), findings: [] },
+      }
+    },
+  }
+}
