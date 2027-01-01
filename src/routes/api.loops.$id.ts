@@ -8,6 +8,7 @@ export const Route = createFileRoute('/api/loops/$id')({
       GET: async ({ request, params }) => {
         try {
           const service = await loopServiceForRequest(request)
+          await service.startScheduler()
           const job = await service.get(params.id)
           if (!job) return err(404, 'Writing loop not found.')
           const draft = await service.draft(params.id)

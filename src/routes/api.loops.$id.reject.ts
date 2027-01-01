@@ -8,6 +8,7 @@ export const Route = createFileRoute('/api/loops/$id/reject')({
       POST: async ({ request, params }) => {
         try {
           const service = await loopServiceForRequest(request)
+          await service.startScheduler()
           await service.reject(params.id)
           return json({ success: true })
         } catch (error) {

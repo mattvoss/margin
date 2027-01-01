@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
     resume: vi.fn(),
     reschedule: vi.fn(),
     retry: vi.fn(),
+    startScheduler: vi.fn(),
+    waitForBackgroundRuns: vi.fn(),
   },
 }))
 
@@ -69,6 +71,13 @@ describe('Writing Loop routes', () => {
       artifactPath: 'chapters/01.md',
       brief: 'Clarify the opening.',
     }))
+  })
+
+  it('starts the persisted scheduler before listing loops', async () => {
+    mocks.service.list.mockResolvedValue([])
+    const response = await handlers(LoopsRoute).GET(context(request('loops')))
+    expect(response.status).toBe(200)
+    expect(mocks.service.startScheduler).toHaveBeenCalledOnce()
   })
 
   it('maps service validation failures to a client error', async () => {

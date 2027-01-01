@@ -8,6 +8,7 @@ export const Route = createFileRoute('/api/loops/$id/events')({
       GET: async ({ request, params }) => {
         try {
           const service = await loopServiceForRequest(request)
+          await service.startScheduler()
           const after = Number(new URL(request.url).searchParams.get('after') ?? 0)
           const encoder = new TextEncoder()
           let closed = false

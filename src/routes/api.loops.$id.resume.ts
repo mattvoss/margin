@@ -9,6 +9,7 @@ export const Route = createFileRoute('/api/loops/$id/resume')({
         const body = await readJson(request)
         try {
           const service = await loopServiceForRequest(request, body)
+          await service.startScheduler()
           const job = await service.resume(params.id, String(body.answer ?? ''))
           return json({ job })
         } catch (error) {

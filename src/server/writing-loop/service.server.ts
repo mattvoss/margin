@@ -72,6 +72,7 @@ export class LoopService {
   private schedulerInstance: LoopScheduler | null = null
   private readonly activeRuns = new Map<string, AbortController>()
   private readonly backgroundRuns = new Map<string, Promise<void>>()
+  private schedulerStarted = false
   private readonly runStores = new Map<string, LoopStoreSession>()
   private readonly pendingEventWrites = new Set<Promise<unknown>>()
 
@@ -90,6 +91,7 @@ export class LoopService {
     validateBrief(input.brief)
     const sourcePath = await this.resolveArtifact(input.artifactPath)
     const source = await readFile(sourcePath, 'utf8')
+    const workspaceId = this.deps.workspaceId
     const jobId = `loop-${randomUUID()}`
     const schedule = input.schedule ?? { kind: 'now' as const }
     const timezone = schedule.kind === 'once' ? schedule.timezone ?? 'UTC' : 'UTC'
@@ -97,7 +99,7 @@ export class LoopService {
     const roundCap = Math.max(MIN_ROUND_CAP, Math.min(MAX_ROUND_CAP, input.roundCap ?? DEFAULT_ROUND_CAP))
     const jobInput: LoopJobInput = {
       id: jobId,
-      workspaceId: this.deps.workspaceId,
+      workspaceId,
       artifactPath: input.artifactPath,
       artifactType: detectArtifactType(input.artifactPath),
       brief: input.brief,
@@ -123,7 +125,7 @@ export class LoopService {
 
     const store = await openLoopStoreSession(this.dbPath)
     try {
-      const existing = await listLoopJobs(store, { workspaceId: this.deps.workspaceId, artifactPath: input.artifactPath })
+      const existing = await listLoopJobs(store, { workspaceId, artifactPath: input.artifactPath })
       if (existing.some((job) => ['scheduled', 'queued', 'running', 'needs_input', 'ready'].includes(job.status))) {
         throw new Error('A writing loop already exists for this document.')
       }
@@ -161,6 +163,12 @@ export class LoopService {
   }
 
   async events(id: string, after = 0) {
+    const activeStore = this.runStores.get(id)
+    if (activeStore) {
+      await this.requireOwnedJob(activeStore, id)
+      return readEvents(activeStore, id, after)
+    }
+
     const store = await openLoopStoreSession(this.dbPath)
     try {
       await this.requireOwnedJob(store, id)
@@ -196,27 +204,20 @@ export class LoopService {
       const currentSource = await readFile(sourcePath, 'utf8')
       const draftPath = this.draftPath(job)
       const basePath = resolve(this.deps.workspaceDir, '.work', 'loops', id, 'base.md')
+      const sourceChanged = contentHash(currentSource) !== job.sourceHash || expectedSourceHash !== job.sourceHash
       const [draftContent, baseContent] = await Promise.all([
         readFile(draftPath, 'utf8'),
         readFile(basePath, 'utf8'),
       ])
-      if (expectedSourceHash !== job.sourceHash) {
-        const merge = mergeDraftIntoSource(baseContent, draftContent, currentSource)
-        if (merge.conflicts > 0) {
-          return { merged: applyAccept(merge, false), conflicts: merge.conflicts, status: 'conflict', hunks: merge.hunks }
-        }
-        const mergedContent = merge.merged.join('\n\n')
-        await writeFile(sourcePath, mergedContent, 'utf8')
-        await transitionJob(store, { id, from: 'ready', to: 'accepted', set: { finished_at: this.now().toISOString() } })
-        await rm(resolve(this.deps.workspaceDir, '.work', 'drafts', id), { recursive: true, force: true })
-        return { merged: mergedContent, conflicts: 0, status: 'merged', hunks: merge.hunks }
-      }
       const merge = mergeDraftIntoSource(baseContent, draftContent, currentSource)
       if (merge.conflicts > 0) {
         return { merged: applyAccept(merge, false), conflicts: merge.conflicts, status: 'conflict', hunks: merge.hunks }
       }
 
       const acceptedContent = merge.merged.join('\n\n')
+      if (sourceChanged) {
+        return { merged: acceptedContent, conflicts: 0, status: 'stale', hunks: merge.hunks }
+      }
       await writeFile(sourcePath, acceptedContent, 'utf8')
       await transitionJob(store, { id, from: 'ready', to: 'accepted', set: { finished_at: this.now().toISOString() } })
       await rm(resolve(this.deps.workspaceDir, '.work', 'drafts', id), { recursive: true, force: true })
@@ -230,6 +231,34 @@ export class LoopService {
     const job = await this.get(id)
     if (!job) return { merged: '', conflicts: 0, status: 'missing', hunks: [] }
     return this.accept(id, job.sourceHash)
+  }
+
+  async confirmAccept(id: string, expectedCurrentHash: string): Promise<DraftMergeResult> {
+    const store = await openLoopStoreSession(this.dbPath)
+    try {
+      const job = await this.requireOwnedJob(store, id)
+      if (job.status !== 'ready') throw new Error('Only a ready loop draft can be accepted.')
+      const sourcePath = await this.resolveArtifact(job.artifactPath)
+      const currentSource = await readFile(sourcePath, 'utf8')
+      if (contentHash(currentSource) !== expectedCurrentHash) {
+        return { merged: currentSource, conflicts: 0, status: 'stale', hunks: [] }
+      }
+      const [draftContent, baseContent] = await Promise.all([
+        readFile(this.draftPath(job), 'utf8'),
+        readFile(resolve(this.deps.workspaceDir, '.work', 'loops', id, 'base.md'), 'utf8'),
+      ])
+      const merge = mergeDraftIntoSource(baseContent, draftContent, currentSource)
+      if (merge.conflicts > 0) {
+        return { merged: applyAccept(merge, false), conflicts: merge.conflicts, status: 'conflict', hunks: merge.hunks }
+      }
+      const mergedContent = merge.merged.join('\n\n')
+      await writeFile(sourcePath, mergedContent, 'utf8')
+      await transitionJob(store, { id, from: 'ready', to: 'accepted', set: { finished_at: this.now().toISOString() } })
+      await rm(resolve(this.deps.workspaceDir, '.work', 'drafts', id), { recursive: true, force: true })
+      return { merged: mergedContent, conflicts: 0, status: 'merged', hunks: merge.hunks }
+    } finally {
+      await store.close()
+    }
   }
 
   async previewAccept(id: string): Promise<DraftMergeResult> {
@@ -380,21 +409,52 @@ export class LoopService {
     await Promise.allSettled([...this.pendingEventWrites])
   }
 
+  async processDueScheduled(): Promise<void> {
+    const claimed = await withLoopStoreSession(this.dbPath, (store) => claimDueJob(store, this.now().toISOString()))
+    if (claimed) await this.run(claimed.id)
+  }
+
   private startInBackground(id: string): void {
     if (this.backgroundRuns.has(id)) return
     const task = Promise.resolve()
       .then(() => this.run(id))
-      .catch((error) => {
-        console.error(`Writing loop ${id} failed:`, error)
-      })
       .finally(() => {
         this.backgroundRuns.delete(id)
       })
+    void task.catch((error) => console.error(`Writing loop ${id} failed:`, error))
     this.backgroundRuns.set(id, task)
   }
 
   async startScheduler(): Promise<void> {
-      await this.getScheduler().start()
+    if (this.schedulerStarted) return
+    this.schedulerStarted = true
+    await this.recoverInterruptedRuns()
+    await this.getScheduler().start()
+  }
+
+  private async recoverInterruptedRuns(): Promise<void> {
+    const jobs = await this.list('any')
+    for (const job of jobs) {
+      if (job.status === 'queued') {
+        this.startInBackground(job.id)
+        continue
+      }
+      if (job.status === 'running') {
+        await withLoopStoreSession(this.dbPath, (store) => transitionJob(store, {
+          id: job.id,
+          from: 'running',
+          to: 'failed',
+          set: { stop_reason: 'server_restarted_during_run' },
+        }))
+        continue
+      }
+      if (job.status === 'scheduled' && job.nextRunAt && new Date(job.nextRunAt).getTime() <= this.now().getTime()) {
+        await withLoopStoreSession(this.dbPath, async (store) => {
+          const claimed = await claimDueJob(store, this.now().toISOString())
+          if (claimed?.id === job.id) this.startInBackground(job.id)
+        })
+      }
+    }
   }
 
   scheduler(): LoopScheduler {
@@ -404,21 +464,26 @@ export class LoopService {
   private getScheduler(): LoopScheduler {
     if (this.schedulerInstance) return this.schedulerInstance
     this.schedulerInstance = new LoopScheduler({
-      listDueScheduled: async () => this.list('scheduled'),
-      concurrency: () => 1,
-      nowIso: () => this.now().toISOString(),
-      nowMs: () => this.now().getTime(),
-      fire: async (job) => {
+      listDueScheduled: async () => {
         const store = await openLoopStoreSession(this.dbPath)
-        let claimedId: string | null = null
         try {
-          const claimed = await claimDueJob(store, this.now().toISOString())
-          if (claimed?.id === job.id) claimedId = claimed.id
+          const rows = await store.all<{ id: string }>(
+            "SELECT id FROM loop_jobs WHERE status='scheduled' AND next_run_at IS NOT NULL ORDER BY next_run_at",
+          )
+          const jobs: LoopJob[] = []
+          for (const row of rows) {
+            const job = await getLoopJob(store, row.id)
+            if (job) jobs.push(job)
+          }
+          return jobs
         } finally {
           await store.close()
         }
-        if (claimedId) this.startInBackground(claimedId)
       },
+      concurrency: () => 1,
+      nowIso: () => this.now().toISOString(),
+      nowMs: () => this.now().getTime(),
+      fire: async (job) => this.run(job.id),
     })
     return this.schedulerInstance
   }

@@ -57,6 +57,7 @@ import { Route as ApiWorkspaceMediaFromUrlRouteImport } from './routes/api.works
 import { Route as ApiWorkspaceProfilesIdRouteImport } from './routes/api.workspace.profiles.$id'
 import { Route as ApiAssistSimpleSessionSplatRouteImport } from './routes/api.assist.simple.session.$'
 import { Route as ApiAssistSimpleStopSplatRouteImport } from './routes/api.assist.simple.stop.$'
+import { Route as ApiLoopsIdAcceptConfirmRouteImport } from './routes/api.loops.$id.accept.confirm'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -303,6 +304,11 @@ const ApiAssistSimpleStopSplatRoute =
     path: '/stop/$',
     getParentRoute: () => ApiAssistSimpleRoute,
   } as any)
+const ApiLoopsIdAcceptConfirmRoute = ApiLoopsIdAcceptConfirmRouteImport.update({
+  id: '/confirm',
+  path: '/confirm',
+  getParentRoute: () => ApiLoopsIdAcceptRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -339,7 +345,7 @@ export interface FileRoutesByFullPath {
   '/api/harnesses/$id/models': typeof ApiHarnessesIdModelsRoute
   '/api/images/comfy/analyze': typeof ApiImagesComfyAnalyzeRoute
   '/api/images/logs/$': typeof ApiImagesLogsSplatRoute
-  '/api/loops/$id/accept': typeof ApiLoopsIdAcceptRoute
+  '/api/loops/$id/accept': typeof ApiLoopsIdAcceptRouteWithChildren
   '/api/loops/$id/cancel': typeof ApiLoopsIdCancelRoute
   '/api/loops/$id/draft': typeof ApiLoopsIdDraftRoute
   '/api/loops/$id/events': typeof ApiLoopsIdEventsRoute
@@ -353,6 +359,7 @@ export interface FileRoutesByFullPath {
   '/api/rag/index/': typeof ApiRagIndexIndexRoute
   '/api/assist/simple/session/$': typeof ApiAssistSimpleSessionSplatRoute
   '/api/assist/simple/stop/$': typeof ApiAssistSimpleStopSplatRoute
+  '/api/loops/$id/accept/confirm': typeof ApiLoopsIdAcceptConfirmRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -389,7 +396,7 @@ export interface FileRoutesByTo {
   '/api/harnesses/$id/models': typeof ApiHarnessesIdModelsRoute
   '/api/images/comfy/analyze': typeof ApiImagesComfyAnalyzeRoute
   '/api/images/logs/$': typeof ApiImagesLogsSplatRoute
-  '/api/loops/$id/accept': typeof ApiLoopsIdAcceptRoute
+  '/api/loops/$id/accept': typeof ApiLoopsIdAcceptRouteWithChildren
   '/api/loops/$id/cancel': typeof ApiLoopsIdCancelRoute
   '/api/loops/$id/draft': typeof ApiLoopsIdDraftRoute
   '/api/loops/$id/events': typeof ApiLoopsIdEventsRoute
@@ -403,6 +410,7 @@ export interface FileRoutesByTo {
   '/api/rag/index': typeof ApiRagIndexIndexRoute
   '/api/assist/simple/session/$': typeof ApiAssistSimpleSessionSplatRoute
   '/api/assist/simple/stop/$': typeof ApiAssistSimpleStopSplatRoute
+  '/api/loops/$id/accept/confirm': typeof ApiLoopsIdAcceptConfirmRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -440,7 +448,7 @@ export interface FileRoutesById {
   '/api/harnesses/$id/models': typeof ApiHarnessesIdModelsRoute
   '/api/images/comfy/analyze': typeof ApiImagesComfyAnalyzeRoute
   '/api/images/logs/$': typeof ApiImagesLogsSplatRoute
-  '/api/loops/$id/accept': typeof ApiLoopsIdAcceptRoute
+  '/api/loops/$id/accept': typeof ApiLoopsIdAcceptRouteWithChildren
   '/api/loops/$id/cancel': typeof ApiLoopsIdCancelRoute
   '/api/loops/$id/draft': typeof ApiLoopsIdDraftRoute
   '/api/loops/$id/events': typeof ApiLoopsIdEventsRoute
@@ -454,6 +462,7 @@ export interface FileRoutesById {
   '/api/rag/index/': typeof ApiRagIndexIndexRoute
   '/api/assist/simple/session/$': typeof ApiAssistSimpleSessionSplatRoute
   '/api/assist/simple/stop/$': typeof ApiAssistSimpleStopSplatRoute
+  '/api/loops/$id/accept/confirm': typeof ApiLoopsIdAcceptConfirmRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -506,6 +515,7 @@ export interface FileRouteTypes {
     | '/api/rag/index/'
     | '/api/assist/simple/session/$'
     | '/api/assist/simple/stop/$'
+    | '/api/loops/$id/accept/confirm'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -556,6 +566,7 @@ export interface FileRouteTypes {
     | '/api/rag/index'
     | '/api/assist/simple/session/$'
     | '/api/assist/simple/stop/$'
+    | '/api/loops/$id/accept/confirm'
   id:
     | '__root__'
     | '/'
@@ -606,6 +617,7 @@ export interface FileRouteTypes {
     | '/api/rag/index/'
     | '/api/assist/simple/session/$'
     | '/api/assist/simple/stop/$'
+    | '/api/loops/$id/accept/confirm'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -977,6 +989,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAssistSimpleStopSplatRouteImport
       parentRoute: typeof ApiAssistSimpleRoute
     }
+    '/api/loops/$id/accept/confirm': {
+      id: '/api/loops/$id/accept/confirm'
+      path: '/confirm'
+      fullPath: '/api/loops/$id/accept/confirm'
+      preLoaderRoute: typeof ApiLoopsIdAcceptConfirmRouteImport
+      parentRoute: typeof ApiLoopsIdAcceptRoute
+    }
   }
 }
 
@@ -992,8 +1011,19 @@ const ApiHarnessesRouteWithChildren = ApiHarnessesRoute._addFileChildren(
   ApiHarnessesRouteChildren,
 )
 
+interface ApiLoopsIdAcceptRouteChildren {
+  ApiLoopsIdAcceptConfirmRoute: typeof ApiLoopsIdAcceptConfirmRoute
+}
+
+const ApiLoopsIdAcceptRouteChildren: ApiLoopsIdAcceptRouteChildren = {
+  ApiLoopsIdAcceptConfirmRoute: ApiLoopsIdAcceptConfirmRoute,
+}
+
+const ApiLoopsIdAcceptRouteWithChildren =
+  ApiLoopsIdAcceptRoute._addFileChildren(ApiLoopsIdAcceptRouteChildren)
+
 interface ApiLoopsIdRouteChildren {
-  ApiLoopsIdAcceptRoute: typeof ApiLoopsIdAcceptRoute
+  ApiLoopsIdAcceptRoute: typeof ApiLoopsIdAcceptRouteWithChildren
   ApiLoopsIdCancelRoute: typeof ApiLoopsIdCancelRoute
   ApiLoopsIdDraftRoute: typeof ApiLoopsIdDraftRoute
   ApiLoopsIdEventsRoute: typeof ApiLoopsIdEventsRoute
@@ -1002,7 +1032,7 @@ interface ApiLoopsIdRouteChildren {
 }
 
 const ApiLoopsIdRouteChildren: ApiLoopsIdRouteChildren = {
-  ApiLoopsIdAcceptRoute: ApiLoopsIdAcceptRoute,
+  ApiLoopsIdAcceptRoute: ApiLoopsIdAcceptRouteWithChildren,
   ApiLoopsIdCancelRoute: ApiLoopsIdCancelRoute,
   ApiLoopsIdDraftRoute: ApiLoopsIdDraftRoute,
   ApiLoopsIdEventsRoute: ApiLoopsIdEventsRoute,

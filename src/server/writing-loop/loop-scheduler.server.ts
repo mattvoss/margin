@@ -97,11 +97,15 @@ export class LoopScheduler {
   async start(): Promise<void> {
     const jobs = await this.deps.listDueScheduled()
     for (const job of jobs) {
-      this.register(job, { skipNow: true })
+      if (job.nextRunAt && new Date(job.nextRunAt).getTime() <= this.deps.nowMs()) {
+        await this.onFire(job)
+      } else {
+        this.sync(job)
+      }
     }
   }
 
-  private register(job: LoopJob, opts: { skipNow?: boolean } = {}): void {
+  private register(job: LoopJob): void {
     if (this.tasks.has(job.id)) {
       this.tasks.get(job.id)?.stop()
       this.tasks.delete(job.id)
@@ -111,8 +115,6 @@ export class LoopScheduler {
     if (!expr) return
     const handle = this.cron.schedule(expr, () => this.onFire(job), job.timezone)
     this.tasks.set(job.id, handle)
-    if (opts.skipNow) return
-
     // If the scheduled time already passed (e.g. created late), fire shortly.
     if (job.nextRunAt && new Date(job.nextRunAt).getTime() <= this.deps.nowMs()) {
       void this.onFire(job)

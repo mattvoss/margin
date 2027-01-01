@@ -8,7 +8,7 @@
  *   receive full context. Role tools are scoped by the executor.
  */
 import { writeFile, mkdir } from 'node:fs/promises'
-import { dirname, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { cleanRead } from '../../lib/skills/cleanRead'
 import type { LoopToolDeps } from './tools.server'
@@ -52,19 +52,28 @@ export interface LoopFsInput {
 export function createLoopFs(input: LoopFsInput, draftsRootText: { get: (rel: string) => string; set: (rel: string, text: string) => void }): LoopFs {
   const draftRoot = resolve(input.workspaceDir, WORK_ROOT, DRAFTS_ROOT, input.loopId)
   const loopRoot = resolve(input.workspaceDir, WORK_ROOT, LOOPS_ROOT, input.loopId)
-  const draftAbs = (rel: string) => resolve(draftRoot, rel)
   const snapshotAbs = (round: number, rel: string) => resolve(loopRoot, 'snapshots', `round-${round}`, rel)
+  const assertWithin = (base: string, target: string, label: string) => {
+    const resolvedTarget = resolve(base, target)
+    if (resolvedTarget !== base && !resolvedTarget.startsWith(base + '/')) {
+      throw new Error(`${label} escapes the loop working directory.`)
+    }
+    return resolvedTarget
+  }
 
   return {
     ensureWorkDirs: async () => {
-      await mkdir(dirname(draftAbs(input.sourceRelPath)), { recursive: true })
+      await mkdir(dirname(assertWithin(draftRoot, input.sourceRelPath, 'Draft path')), { recursive: true })
       await mkdir(loopRoot, { recursive: true })
       await mkdir(dirname(snapshotAbs(1, input.sourceRelPath)), { recursive: true })
     },
-    draftPathFor: (rel) => draftAbs(rel),
-    readDraft: async (rel) => draftsRootText.get(rel),
+    draftPathFor: (rel) => assertWithin(draftRoot, rel, 'Draft path'),
+    readDraft: async (rel) => {
+      assertWithin(draftRoot, rel, 'Draft path')
+      return draftsRootText.get(rel)
+    },
     writeDraft: async (rel, text) => {
-      const abs = draftAbs(rel)
+      const abs = assertWithin(draftRoot, rel, 'Draft path')
       await mkdir(dirname(abs), { recursive: true })
       await writeFile(abs, text, 'utf8')
       draftsRootText.set(rel, text)
@@ -72,7 +81,7 @@ export function createLoopFs(input: LoopFsInput, draftsRootText: { get: (rel: st
     snapshotDraft: async (rel, round) => {
       const text = draftsRootText.get(rel)
       const hash = contentHash(contentToSnapshot(text))
-      const path = snapshotAbs(round, rel)
+      const path = assertWithin(loopRoot, join('snapshots', `round-${round}`, rel), 'Snapshot path')
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, text, 'utf8')
       return { path: relative(input.workspaceDir, path), hash, text }

@@ -91,7 +91,7 @@ Baseline gates for every phase: `npm test`, `npm run typecheck`, `npm run lint`.
 - [x] Add `src/server/writing-loop/loop-store.server.ts` using `@duckdb/node-api`
       and the `withRagStore` connection pattern:
   - [x] Open `DATA_ROOT/novel_loops.duckdb` (`loopsDbPath`), create/migrate
-        `schema_version`.
+        `schema_version`; persist the base snapshot path.
   - [x] Create tables: `loop_jobs`, `loop_attempts`, `loop_rounds`,
         `loop_spawns`, `loop_events`, `loop_findings`, `draft_versions`.
   - [x] Serialized access/locking per DB path via `withLoopStore`.
@@ -101,6 +101,8 @@ Baseline gates for every phase: `npm test`, `npm run typecheck`, `npm run lint`.
   - [x] Conditional transitions / claim via `UPDATE … RETURNING`.
 - [x] Tests with a temp DB per test (schema, transitions, claim, events,
       isolation, findings).
+- [x] Sequence event appends under concurrent writes and verify persisted
+      event replay from an independent reader.
 
 **Gate:** store tests green. (PASSED — 6 tests)
 
@@ -116,10 +118,12 @@ Baseline gates for every phase: `npm test`, `npm run typecheck`, `npm run lint`.
   - [x] `dateTimeToCron(atIso, timezone)` for one-shot jobs.
   - [x] Fire callback: atomic `claimDueJob`; respects concurrency; one-shot
         tasks destroyed after firing.
-  - [x] Boot rehydration via `start()` listing due scheduled jobs.
+  - [x] Boot rehydration via `start()`; due one-shot tasks run once on restart.
   - [x] Cancel/stopAll.
 - [x] Tests with a fake adapter (registration, one-shot destroy-on-fire,
       in-flight skip, concurrency guard, timezone conversion).
+- [x] Restart service test verifies overdue one-shot execution and interrupted
+      `running` jobs are marked failed with a recovery reason.
 
 **Gate:** scheduler tests green. (PASSED — 4 tests)
 
@@ -174,17 +178,17 @@ Baseline gates for every phase: `npm test`, `npm run typecheck`, `npm run lint`.
 - [x] Tests: clean accept, concurrent-edit merge, conflict detection, reject
       cleanup, `contentHash`. (4 tests)
 - [x] Align LoopStore/LoopRunner/LoopService contracts; serialize full store
-      sessions and keep a run connection open while the engine writes events.
-- [x] Add workspace-scoped LoopService: create/list/get, schedule/reschedule,
-      cancel, resume, retry, draft read, merge-accept/reject, and `.work/` gitignore.
-- [x] Add `api.loops` and `api.loops.$id` route handlers plus SSE, cancel,
-      resume, draft, accept, and reject endpoints. TanStack route tree generated.
-- [x] Service tests (6 behaviors) and route contract tests (7 scenarios).
-- [ ] Revisit stale-source/conflict UX before Phase 7 UI: preserve previews and
-      require explicit author confirmation before writing a conflict-free stale
-      rebase.
-
-**Gate:** service/route tests, typecheck, lint, build green. (PASSED)
+      sessions and keep a run connection open through engine work.
+- [x] Add workspace-scoped service: create/list/get, schedule/reschedule,
+      cancel, resume, retry, draft, accept/reject; `.work/` gitignore and
+      workspace ownership checks.
+- [x] Add `api.loops`, `api.loops.$id`, SSE events, cancel, resume, draft,
+      accept, stale-merge confirmation, and reject routes. Route tree generated.
+- [x] Service tests (8 behaviors) and route contract tests (7 scenarios).
+- [x] Source snapshots are persisted; stale accepts return a merge preview
+      without writing. Conflict previews are also never written automatically.
+- [ ] Add a hunk-level author resolution payload for overlapping conflicts;
+      current behavior returns conflict hunks and keeps live source untouched.
 
 ---
 

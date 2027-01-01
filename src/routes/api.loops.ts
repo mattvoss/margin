@@ -8,7 +8,10 @@ export const Route = createFileRoute('/api/loops')({
       GET: async ({ request }) => {
         try {
           const service = await loopServiceForRequest(request)
+          await service.startScheduler()
           const statusParam = new URL(request.url).searchParams.get('status')
+          const supportedStatuses = ['scheduled', 'queued', 'running', 'needs_input', 'ready', 'failed', 'cancelled', 'accepted', 'rejected', 'missed', 'any']
+          if (statusParam && !supportedStatuses.includes(statusParam)) return err(400, 'Unknown writing loop status filter.')
           const jobs = await service.list(statusParam as never)
           return json({ jobs })
         } catch (error) {
@@ -19,6 +22,7 @@ export const Route = createFileRoute('/api/loops')({
         const body = await readJson(request)
         try {
           const service = await loopServiceForRequest(request, body)
+          await service.startScheduler()
           const result = await service.create({
             artifactPath: String(body.artifactPath ?? ''),
             brief: String(body.brief ?? ''),
