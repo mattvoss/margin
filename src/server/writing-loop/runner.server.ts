@@ -137,7 +137,7 @@ function parseBrief(job: LoopJob): EngineDeps['brief'] {
       // keep stored values
     }
   }
-  return { fixed, open, targetReader }
+  return { goal: job.brief, fixed, open, targetReader }
 }
 
 function resumeBrief(job: LoopJob): { resumeAnswer?: string } {

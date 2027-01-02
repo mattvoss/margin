@@ -102,7 +102,7 @@ export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
       // tools. The blind guarantee is enforced here, not by the model.
       const toolSet = input.blind || input.role === 'character-sim' ? {} : opts.toolsForRole(input.role)
       const resumeAnswer = typeof input.brief?.resumeAnswer === 'string' ? input.brief.resumeAnswer : ''
-      const briefContent = [`Fixed — preserve:\n${input.brief.fixed}`, `Open — may change:\n${input.brief.open}`, `Target reader:\n${input.brief.targetReader}`].join('\n\n')
+      const briefContent = [`Goal:\n${input.brief.goal ?? ''}`, `Fixed — preserve:\n${input.brief.fixed}`, `Open — may change:\n${input.brief.open}`, `Target reader:\n${input.brief.targetReader}`].join('\n\n')
       const system = `${brief}\n\n---\n${rolePrompt}`
 
       let payload = ''

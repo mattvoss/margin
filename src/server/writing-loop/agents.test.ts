@@ -130,6 +130,22 @@ describe('agents.server integration', () => {
     expect(promptMessages.at(-1)?.content).toContain('Keep it ambiguous.')
   })
 
+  it('sends the loop goal (brief) to the model so an empty fixed/open/reader brief is not reported as empty', async () => {
+    let userContent = ''
+    const executor = createRoleExecutor({
+      llm: async ({ messages }) => {
+        userContent = messages.find((message) => message.role === 'user')?.content ?? ''
+        return { text: JSON.stringify({ role: 'preflight', blind: false, status: 'ok', outline: '-', findings: [] }) }
+      },
+      rolePrompt: async () => 'preflight',
+      toolsForRole: () => ({}),
+      modelRef: () => undefined,
+    })
+    await executor.run({ role: 'preflight', artifactType: 'chapter', brief: { goal: 'Edit Chapter 1 for pacing and tone.', fixed: '', open: '', targetReader: '' }, draftText: 'Draft source.', blind: false })
+    expect(userContent).toContain('Edit Chapter 1 for pacing and tone.')
+    expect(userContent).not.toContain('currently empty')
+  })
+
   it('turns an unstructured blocking preflight question into a needs-input result', async () => {
     const executor = createRoleExecutor({
       llm: async () => ({ text: 'I need to know whether the scene ends with the betrayal before I can draft it.' }),

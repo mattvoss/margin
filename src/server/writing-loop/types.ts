@@ -28,7 +28,7 @@ export interface LoopFs {
 export interface RoleInput {
   role: string
   artifactType: ArtifactType
-  brief: { fixed: string; open: string; targetReader: string; resumeAnswer?: string }
+  brief: { goal?: string; fixed: string; open: string; targetReader: string; resumeAnswer?: string }
   draftText?: string
   snapshot?: LoopSnapshot
   findings?: Finding[]
