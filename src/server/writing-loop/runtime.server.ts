@@ -5,6 +5,7 @@ import { resolveSimpleAssistClientConfig } from '../assist.server'
 import { createAssistAgentModel } from '../assist-agents.server'
 import { requestSettings, requestWorkspaceDir } from '../storage.server'
 import type { LlmFn } from './agents.server'
+import { argsSummary } from './agents.server'
 import { LoopService } from './service.server'
 
 const services = new Map<string, LoopService>()
@@ -13,7 +14,7 @@ export async function createEndpointLlm(settings: Awaited<ReturnType<typeof requ
   const base = resolveSimpleAssistClientConfig(settings)
   const endpointId = settings.active_endpoint ?? 'active'
   const endpoint = (settings.endpoints ?? {})[endpointId]
-  return async ({ system, messages, tools, signal, model }) => {
+  return async ({ system, messages, tools, signal, model, onEvent }) => {
     const overrideEndpointId = model?.startsWith('endpoint:') ? model.slice('endpoint:'.length) : null
     const overrideEndpoint = overrideEndpointId ? (settings.endpoints ?? {})[overrideEndpointId] : undefined
     if (overrideEndpointId && !overrideEndpoint) throw new Error(`Writing loop endpoint "${overrideEndpointId}" is not configured.`)
@@ -40,6 +41,23 @@ export async function createEndpointLlm(settings: Awaited<ReturnType<typeof requ
       stopWhen: [isStepCount(8)],
       abortSignal: signal,
       temperature: 0.4,
+      onToolExecutionStart(event) {
+        const callId = event.callId
+        const toolName = event.toolCall.toolName
+        const args = event.toolCall.input as Record<string, unknown> | undefined
+        onEvent?.({ callId, toolName, status: 'running', argsSummary: argsSummary(toolName, args ?? {}) })
+      },
+      onToolExecutionEnd(event) {
+        const callId = event.callId
+        const toolName = event.toolCall.toolName
+        const args = event.toolCall.input as Record<string, unknown> | undefined
+        const toolOutput = event.toolOutput as { type: string; error?: unknown; input?: unknown }
+        if (toolOutput.type === 'tool-error') {
+          onEvent?.({ callId, toolName, status: 'error', error: toolOutput.error ? String(toolOutput.error) : 'tool error', argsSummary: argsSummary(toolName, args ?? {}) })
+        } else {
+          onEvent?.({ callId, toolName, status: 'done', argsSummary: argsSummary(toolName, args ?? {}) })
+        }
+      },
     })
     return { text: result.text, toolCalls: result.toolCalls.map((call) => ({ toolName: call.toolName, input: call.input as Record<string, unknown> })) }
   }

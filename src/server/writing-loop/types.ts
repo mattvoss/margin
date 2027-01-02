@@ -25,6 +25,14 @@ export interface LoopFs {
   sourceHash(): Promise<string>
 }
 
+export interface ToolEvent {
+  callId: string
+  toolName: string
+  status: 'running' | 'done' | 'error'
+  argsSummary?: string
+  error?: string
+}
+
 export interface RoleInput {
   role: string
   artifactType: ArtifactType
@@ -33,6 +41,9 @@ export interface RoleInput {
   snapshot?: LoopSnapshot
   findings?: Finding[]
   blind: boolean
+  spawnId?: string
+  round?: number
+  onToolEvent?: (event: ToolEvent) => void
 }
 
 export interface RoleExecutor {

@@ -8,13 +8,12 @@
  * layer can supply a configured `generateText`/`streamText` with the active
  * endpoint + per-role model override.
  */
-import type { RoleExecutor } from './types'
+import type { RoleExecutor, ToolEvent } from './types'
 import type { ReviewReport } from './schemas'
-import {
-  ReviewReportSchema,
-  CharacterSimReportSchema,
-} from './schemas'
+import { ReviewReportSchema, CharacterSimReportSchema } from './schemas'
 import { cleanRead } from '../../lib/skills/cleanRead'
+
+export type { ToolEvent }
 
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -34,6 +33,7 @@ export interface LlmFn {
     tools: Record<string, unknown>
     signal?: AbortSignal
     model?: string
+    onEvent?: (event: ToolEvent) => void
   }): Promise<{ text: string; toolCalls?: LlmToolCall[] }>
 }
 
@@ -228,7 +228,7 @@ export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
       if (briefContent.trim()) payload = `--- LOOP BRIEF ---\n${briefContent}\n\n${payload}`
       if (payload) messages.push({ role: 'user', content: payload })
 
-      const res = await opts.llm({ system, messages, tools: toolSet, signal, model: opts.modelRef(input.role) })
+      const res = await opts.llm({ system, messages, tools: toolSet, signal, model: opts.modelRef(input.role), onEvent: input.onToolEvent })
       const text = res.text
 
       // An explicit set_needs_input tool call pauses the loop regardless of the
@@ -292,6 +292,35 @@ function extractNeedsInput(text: string): { question: string; options: string[];
     options: Array.isArray(pause.options) ? pause.options.filter((option): option is string => typeof option === 'string') : [],
     blocking: pause.blocking !== false,
   }
+}
+
+const SUMMARY_KEYS = ['path', 'file', 'filename', 'query', 'pattern', 'question', 'options', 'severity', 'defect']
+
+/** Build a short, human-readable summary of a tool call's arguments,
+ * avoiding large document text. Only specific known keys include their
+ * values; all others appear as keys only. The result is truncated to 160 chars. */
+export function argsSummary(toolName: string, input: Record<string, unknown> | undefined): string {
+  if (!input) return `${toolName}()`
+  const pairs: string[] = []
+  for (const [key, value] of Object.entries(input)) {
+    if (SUMMARY_KEYS.includes(key)) {
+      let shown: string
+      if (Array.isArray(value)) {
+        shown = value.map(String).join(', ')
+      } else if (value !== null && typeof value === 'object') {
+        shown = JSON.stringify(value).slice(0, 64)
+      } else {
+        shown = String(value)
+      }
+      if (shown.length > 48) shown = shown.slice(0, 48) + '…'
+      pairs.push(`${key}: ${shown}`)
+    } else {
+      pairs.push(`${key}`)
+    }
+  }
+  let summary = `${toolName}({ ${pairs.join(', ')} })`
+  if (summary.length > 160) summary = summary.slice(0, 160) + '…'
+  return summary
 }
 
 function extractToolNeedsInput(toolCalls: LlmToolCall[] | undefined): { question: string; options: string[]; blocking: boolean } | undefined {

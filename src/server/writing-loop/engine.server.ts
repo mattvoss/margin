@@ -7,7 +7,7 @@
  * the `needs_input` pause/resume contract. All persistence goes through the
  * injected `deps.store` and `deps.fs`; prose stays under `.work/`.
  */
-import type { ArtifactType, LoopDeps, LoopSnapshot, RoleInput } from './types'
+import type { ArtifactType, LoopDeps, LoopSnapshot, RoleInput, ToolEvent } from './types'
 import type { Finding, Handback, NeedsInputResult, RoleRunResult } from './schemas'
 import type { LoopJob } from './loop-store.server'
 
@@ -19,6 +19,12 @@ import type { LoopJob } from './loop-store.server'
  * relaxed for very short artifacts.
  */
 const MIN_DRAFT_SHARE = 0.5
+
+let spawnIdCounter = 0
+function generateSpawnId(): string {
+  spawnIdCounter = (spawnIdCounter + 1) % 1_000_000
+  return `${Date.now().toString(36)}-${spawnIdCounter.toString(36)}`
+}
 
 /**
  * A writer result is rejected when the draft is empty, contains only a report
@@ -115,6 +121,32 @@ export class WritingLoopEngine {
     this.sourceRelPath = deps.sourceRelPath
   }
 
+  /** Run a single agent spawn, emitting spawn_started / tool_started /
+   * tool_finished / spawn_done events. Returns the role result. */
+  private async spawn(jobId: string, role: string, round: number, isBlind: boolean, input: Partial<RoleInput>, signal: AbortSignal | undefined): Promise<RoleRunResult> {
+    const spawnId = generateSpawnId()
+    const onToolEvent = (event: ToolEvent) => {
+      void this.deps.store.appendEvent(jobId, event.status === 'done' || event.status === 'error' ? 'tool_finished' : 'tool_started', {
+        callId: event.callId,
+        spawnId,
+        role,
+        round,
+        toolName: event.toolName,
+        argsSummary: event.argsSummary,
+        status: event.status,
+        error: event.error,
+      })
+    }
+    await this.deps.store.appendEvent(jobId, 'spawn_started', { spawnId, role, round, blind: isBlind })
+    const startedMs = Date.now()
+    const result = await this.deps.executor.run(
+      { role, artifactType: this.artifactType, brief: this.brief, blind: isBlind, spawnId, round, onToolEvent, ...input },
+      signal,
+    )
+    await this.deps.store.appendEvent(jobId, 'spawn_done', { spawnId, role, ok: result.ok, blind: isBlind, durationMs: Date.now() - startedMs })
+    return result
+  }
+
   /** Exposed for testing. */
   validateWriterDraft(draft: string, reference: string) {
     return validateWriterDraft(draft, reference)
@@ -134,30 +166,23 @@ export class WritingLoopEngine {
     reference: string,
   ): Promise<{ accepted: false; needsInput?: NeedsInputResult } | { accepted: true; draft: string; report?: RoleRunResult['report'] }> {
     const attempt = async (): Promise<RoleRunResult> => {
-      const spawn = await this.deps.executor.run(
-        { role: 'writer', artifactType: this.artifactType, brief: this.brief, blind: false, ...input },
-        signal,
-      )
-      return spawn
+      const result = await this.spawn(jobId, 'writer', round, false, input, signal)
+      return result
     }
 
     for (let retry = 0; retry < 2; retry++) {
       const result = await attempt()
       if (result.needsInput) {
-        await this.deps.store.appendEvent(jobId, 'spawn_done', { role: 'writer', ok: false, blind: false, reason: 'needs_input' })
         return { accepted: false, needsInput: result.needsInput }
       }
       if (!result.draft) {
-        await this.deps.store.appendEvent(jobId, 'spawn_done', { role: 'writer', ok: false, blind: false, reason: 'writer returned no draft' })
         if (retry === 0) continue
         return { accepted: false }
       }
       const check = validateWriterDraft(result.draft ?? '', reference)
       if (check.ok) {
-        await this.deps.store.appendEvent(jobId, 'spawn_done', { role: 'writer', ok: true, blind: false })
         return { accepted: true, draft: check.draft, report: result.report }
       }
-      await this.deps.store.appendEvent(jobId, 'spawn_done', { role: 'writer', ok: false, blind: false, reason: check.reason })
       if (retry === 0) continue
       // Second rejection: hand back with invalid_draft.
       await this.deps.store.appendEvent(jobId, 'handback', { stopReason: 'invalid_draft', reason: check.reason, roundsCompleted: round })
@@ -187,14 +212,10 @@ export class WritingLoopEngine {
     const source = await this.deps.fs.readSource()
     const sourceHash = await this.deps.fs.sourceHash()
     const snapshotDraft = async (round: number): Promise<LoopSnapshot> => this.deps.fs.snapshotDraft(this.sourceRelPath, round)
+    let currentRound = 0
     const run = async (role: string, input: Partial<RoleInput>): Promise<RoleRunResult> => {
       const isBlind = role === 'reader-sim' || role === 'cold-reader'
-      const spawn = await this.deps.executor.run(
-        { role, artifactType: this.artifactType, brief: this.brief, blind: isBlind, ...input },
-        signal,
-      )
-      await this.deps.store.appendEvent(jobId, 'spawn_done', { role, ok: spawn.ok, blind: isBlind })
-      return spawn
+      return this.spawn(jobId, role, currentRound, isBlind, input, signal)
     }
 
       await this.deps.fs.ensureWorkDirs()
@@ -249,6 +270,7 @@ export class WritingLoopEngine {
         break
       }
       round++
+      currentRound = round
       await this.deps.store.appendEvent(jobId, 'round_started', { round, version: undefined, reviewers: reviewersFor(this.artifactType) })
       const snap = await snapshotDraft(round)
       await this.deps.recordVersion({ loopId: jobId, round, hash: snap.hash, draftPath: snap.path, sourceHash })
