@@ -136,6 +136,35 @@ describe('agents.server integration', () => {
     expect(executorInput.tools).toEqual(tools)
   })
 
+  it('gives the temporal search tool to the writer but not the critic', async () => {
+    let writerTools: Record<string, unknown> | undefined
+    let criticTools: Record<string, unknown> | undefined
+    const baseTools = {
+      read_workspace_file: { description: 'allowed' },
+      rg_search: { description: 'allowed' },
+      search_workspace_memory: { description: 'memory tool' },
+      set_needs_input: { description: 'pause' },
+    }
+    const writerOnlyTools = { ...baseTools }
+    const criticToolsSet = { read_workspace_file: baseTools.read_workspace_file, rg_search: baseTools.rg_search, set_needs_input: baseTools.set_needs_input }
+    const executor = createRoleExecutor({
+      llm: async (input) => {
+        if (input.system.includes('loop-writer.md')) writerTools = input.tools
+        else criticTools = input.tools
+        return { text: 'ok' }
+      },
+      rolePrompt: async (file) => `# ${file}`,
+      toolsForRole: (role) => (role === 'writer' ? writerOnlyTools : criticToolsSet),
+      modelRef: () => undefined,
+    })
+
+    await executor.run({ role: 'writer', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'd', blind: false })
+    expect(writerTools?.search_workspace_memory).toBeDefined()
+
+    await executor.run({ role: 'critic', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'd', blind: false })
+    expect(criticTools?.search_workspace_memory).toBeUndefined()
+  })
+
   it('returns a persisted needs-input pause when an agent emits a decision payload', async () => {
     let promptMessages: Array<{ content: string }> = []
     let shouldPause = true

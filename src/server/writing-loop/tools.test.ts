@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { loopTools, draftPathFor, resolveWorkPath } from './tools.server'
+import { loopTools, loopToolsWithRag, draftPathFor, resolveWorkPath } from './tools.server'
 
 let dir: string
 beforeAll(async () => {
@@ -106,5 +106,47 @@ describe('loopTools', () => {
       // when the AI SDK converts the schema for JSON Schema generation.
       expect(() => (schema as { toJSONSchema: () => unknown }).toJSONSchema()).not.toThrow()
     }
+  })
+})
+
+const ragContext = {
+  workspaceDir: dir,
+  config: { enabled: true, databasePath: undefined, embeddingUrl: 'http://emb', embeddingApiKey: undefined, embeddingModel: 'm', topK: 5, minimumScore: 0.45, maxPromptChars: 6000 },
+  currentChapter: 7,
+  profile: 'continuity' as const,
+  searchBudget: { calls: 0, results: 0 },
+  plannerEndpoint: { model: 'gpt-4o', baseUrl: 'http://openai' },
+}
+
+describe('loopToolsWithRag (Phase 4)', () => {
+  it("registers search_workspace_memory when RAG context is present", () => {
+    const tools = loopToolsWithRag({ ...deps(), rag: ragContext })
+    expect(tools.search_workspace_memory).toBeDefined()
+  })
+
+  it("does not register search_workspace_memory when no RAG context is supplied", () => {
+    const tools = loopToolsWithRag(deps())
+    expect(tools.search_workspace_memory).toBeUndefined()
+  })
+
+  it("does not register search_workspace_memory when the config is disabled", () => {
+    const tools = loopToolsWithRag({ ...deps(), rag: { ...ragContext, config: { ...ragContext.config, enabled: false } } })
+    expect(tools.search_workspace_memory).toBeUndefined()
+  })
+
+  it("still exposes the regular continuity tools without a RAG context", () => {
+    const tools = loopToolsWithRag(deps())
+    expect(tools.read_workspace_file).toBeDefined()
+    expect(tools.rg_search).toBeDefined()
+  })
+})
+
+describe('writer prompt (Phase 6)', () => {
+  it('includes a temporal-search note that routes clarification to set_needs_input', async () => {
+    const promptPath = join(import.meta.dirname, '..', '..', '..', 'prompts', 'loop-writer.md')
+    const prompt = await readFile(promptPath, 'utf8')
+    expect(prompt).toContain('search_workspace_memory')
+    expect(prompt).toContain('set_needs_input')
+    expect(prompt).toContain('no current chapter anchor is known')
   })
 })
