@@ -93,6 +93,48 @@ function extractJson(text: string): unknown {
   return null
 }
 
+/**
+ * Return the writer's prose draft with any structured report JSON block
+ * ({"role": ...}) removed, whether it precedes or follows the prose and
+ * whether or not it validates against the report schema. Scanning for a
+ * balanced object that contains a "role" key keeps ordinary braces in the
+ * prose intact. Falls back to the trimmed text when no report block is present.
+ */
+function stripReportJson(text: string): string {
+  const OPEN = '{'
+  const CLOSE = '}'
+  const QUOTE = '"'
+  const BACKSLASH = String.fromCharCode(92)
+  const NL = String.fromCharCode(10)
+  let cursor = text.indexOf(OPEN)
+  while (cursor !== -1) {
+    let depth = 0
+    let inString = false
+    let escape = false
+    let end = -1
+    for (let i = cursor; i < text.length; i++) {
+      const ch = text[i]
+      if (escape) { escape = false; continue }
+      if (ch === BACKSLASH) { escape = true; continue }
+      if (ch === QUOTE) { inString = !inString; continue }
+      if (inString) continue
+      if (ch === OPEN) depth++
+      else if (ch === CLOSE) { depth--; if (depth === 0) { end = i; break } }
+    }
+    if (end !== -1 && text.slice(cursor, end + 1).includes(QUOTE + 'role' + QUOTE)) {
+      let draft = text.slice(0, cursor) + NL + text.slice(end + 1)
+      const triple = NL + NL + NL
+      const double = NL + NL
+      while (draft.includes(triple)) draft = draft.split(triple).join(double)
+      while (draft.startsWith(NL)) draft = draft.slice(1)
+      while (draft.endsWith(NL)) draft = draft.slice(0, -1)
+      return draft ? draft + NL : ''
+    }
+    cursor = text.indexOf(OPEN, cursor + 1)
+  }
+  return text.trimEnd() + NL
+}
+
 export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
   return {
     async run(input, signal) {
@@ -135,16 +177,13 @@ export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
       if (needsInput) return { role: input.role, ok: true, needsInput }
 
       if (input.role === 'writer') {
-        // Writer may emit prose then a JSON block, or just prose. If a JSON
-        // report block is present, treat preceding text as the draft.
+        // The writer may emit prose then a JSON report, a JSON report then
+        // prose, or just prose. Always strip the report JSON so a report that
+        // fails schema validation (e.g. findings as strings) can't leak the
+        // raw JSON into the draft and its diff.
         const report = parseReport('critic', text)
-        if (report) {
-          const draftMatch = text.match(/^[\s\S]*?(?=\n{2,}\{\s*"role"|\n\{\s*"role)/)
-          const draft = draftMatch ? draftMatch[0].replace(/\n{2,}$/, '\n') : ''
-          return { role: 'writer', ok: true, draft: draft || input.draftText, report }
-        }
-        // No structured report: treat the whole output as the revised draft.
-        return { role: 'writer', ok: true, draft: text.trimEnd() + '\n' }
+        const draft = stripReportJson(text)
+        return { role: 'writer', ok: true, draft: draft || input.draftText, report }
       }
 
       // Reviewing roles: expect a JSON report.

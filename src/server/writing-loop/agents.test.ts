@@ -146,6 +146,31 @@ describe('agents.server integration', () => {
     expect(userContent).not.toContain('currently empty')
   })
 
+  it('strips an invalid writer report JSON from the draft so it never leaks into the diff', async () => {
+    const report = JSON.stringify({ role: 'writer', blind: false, summary: 'Tightened prose.', findings: ['Replaced a cliché.', 'Clarified the reveal.'], stopCondition: 'proceed' })
+    const prose = '# Chapter 1\n\nThe revised opening line stands here.'
+    // findings-as-strings fails ReviewReportSchema, which previously made the
+    // executor fall back to returning the whole raw output (JSON + prose).
+    const jsonFirst = await createRoleExecutor({
+      llm: async () => ({ text: `${report}\n${prose}` }),
+      rolePrompt: async () => 'writer',
+      toolsForRole: () => ({}),
+      modelRef: () => undefined,
+    }).run({ role: 'writer', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'original', blind: false })
+    expect(jsonFirst.draft).toContain('The revised opening line stands here.')
+    expect(jsonFirst.draft).not.toContain('stopCondition')
+    expect(jsonFirst.draft).not.toContain('"role"')
+
+    const proseFirst = await createRoleExecutor({
+      llm: async () => ({ text: `${prose}\n\n${report}` }),
+      rolePrompt: async () => 'writer',
+      toolsForRole: () => ({}),
+      modelRef: () => undefined,
+    }).run({ role: 'writer', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'original', blind: false })
+    expect(proseFirst.draft).toContain('The revised opening line stands here.')
+    expect(proseFirst.draft).not.toContain('stopCondition')
+  })
+
   it('turns an unstructured blocking preflight question into a needs-input result', async () => {
     const executor = createRoleExecutor({
       llm: async () => ({ text: 'I need to know whether the scene ends with the betrayal before I can draft it.' }),
