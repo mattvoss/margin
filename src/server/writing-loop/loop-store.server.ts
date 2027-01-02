@@ -237,7 +237,12 @@ export function loopsDbPath(dataRoot: string = DATA_ROOT): string {
 }
 
 export async function openLoopStore(path: string = loopsDbPath()): Promise<LoopStore> {
-  const instance = await DuckDBInstance.create(path)
+  // fromCache() uses DuckDB's internal singleton instance cache so that all
+  // connections to the same file share a single managed instance. Using
+  // DuckDBInstance.create() instead creates independent instances that corrupt
+  // each other's block management under concurrent access (crashes with
+  // "MarkBlockAsModified called with already freed block id").
+  const instance = await DuckDBInstance.fromCache(path)
   const connection: DuckDBConnection = await instance.connect()
   try {
     await connection.run(`PRAGMA threads=1`)
@@ -255,7 +260,7 @@ export async function openLoopStore(path: string = loopsDbPath()): Promise<LoopS
       await connection.run('INSERT INTO schema_version (version) VALUES (?)', [mig.version])
     }
   } catch (error) {
-    try { connection.disconnectSync() } finally { instance.closeSync() }
+    connection.disconnectSync()
     throw error
   }
   return {
@@ -270,7 +275,7 @@ export async function openLoopStore(path: string = loopsDbPath()): Promise<LoopS
       else await connection.run(sql)
     },
     close: async () => {
-      try { connection.disconnectSync() } finally { instance.closeSync() }
+      connection.disconnectSync()
     },
   }
 }

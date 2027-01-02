@@ -262,12 +262,17 @@ async function all<T extends Record<string, unknown>>(
   return reader.getRowObjects() as unknown as T[]
 }
 
-async function close(connection: DuckDBConnection, instance: DuckDBInstance): Promise<void> {
-  try { connection.disconnectSync() } finally { instance.closeSync() }
+async function close(connection: DuckDBConnection): Promise<void> {
+  connection.disconnectSync()
 }
 
 export async function openRagStore(path = join(DATA_ROOT, 'novel_rag.duckdb')): Promise<RagStore> {
-  const instance = await DuckDBInstance.create(path)
+  // fromCache() uses DuckDB's internal singleton instance cache so that all
+  // connections to the same file share a single managed instance. Using
+  // DuckDBInstance.create() instead creates independent instances that corrupt
+  // each other's block management under concurrent access (crashes with
+  // "MarkBlockAsModified called with already freed block id").
+  const instance = await DuckDBInstance.fromCache(path)
   const connection = await instance.connect()
   try {
     for (const statement of SCHEMA.split(';').map(part => part.trim()).filter(Boolean)) {
@@ -277,13 +282,13 @@ export async function openRagStore(path = join(DATA_ROOT, 'novel_rag.duckdb')): 
       await run(connection, statement)
     }
   } catch (error) {
-    await close(connection, instance)
+    await close(connection)
     throw error
   }
   return {
     all: <T extends Record<string, unknown>>(sql: string, ...params: unknown[]) => all<T>(connection, sql, params),
     run: (sql, ...params) => run(connection, sql, params),
-    close: () => close(connection, instance),
+    close: () => close(connection),
   }
 }
 
