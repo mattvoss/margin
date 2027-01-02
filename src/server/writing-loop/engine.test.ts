@@ -74,7 +74,7 @@ function makeDeps(overrides: Partial<EngineDeps> = {}) {
   }
   const executor = {
     run: vi.fn(async (input: { role: string }): Promise<RoleRunResult> => {
-      if (input.role === 'writer') return { role: 'writer', ok: true, draft: 'improved draft\n' }
+      if (input.role === 'writer') return { role: 'writer', ok: true, draft: 'This is the improved draft of the chapter.\n' }
       const report: ReviewReport = {
         role: input.role,
         blind: input.role === 'reader-sim',
@@ -130,7 +130,7 @@ describe('WritingLoopEngine', () => {
     const { deps } = makeDeps({
       executor: {
         run: vi.fn(async (input: { role: string }): Promise<RoleRunResult> => {
-          if (input.role === 'writer') return { role: 'writer', ok: true, draft: 'd\n' }
+          if (input.role === 'writer') return { role: 'writer', ok: true, draft: 'The writer produced a complete revised draft of the chapter.\n' }
           if (input.role === 'reader-sim') {
             return { role: 'reader-sim', ok: true, report: { role: 'reader-sim', blind: true, findings: [], summary: 'x' }, needsInput: { question: 'Which path?', options: ['a', 'b'], blocking: true } }
           }
@@ -153,7 +153,7 @@ describe('WritingLoopEngine', () => {
       roundCap: 2,
       executor: {
         run: vi.fn(async (input: { role: string }): Promise<RoleRunResult> => {
-          if (input.role === 'writer') return { role: 'writer', ok: true, draft: 'd\n' }
+          if (input.role === 'writer') return { role: 'writer', ok: true, draft: 'The writer produced a complete revised draft of the chapter.\n' }
           if (input.role === 'reader-sim') return { role: 'reader-sim', ok: true, report: { role: 'reader-sim', blind: true, findings: [], summary: 'x' } }
           return { role: input.role, ok: true, report: { role: input.role, findings: [], stopCondition: 'no_improvement' } }
         }),
@@ -171,7 +171,7 @@ describe('WritingLoopEngine', () => {
     const { deps } = makeDeps({
       executor: {
         run: vi.fn(async (input: { role: string }): Promise<RoleRunResult> => {
-          if (input.role === 'writer') return { role: 'writer', ok: true, draft: 'd\n' }
+          if (input.role === 'writer') return { role: 'writer', ok: true, draft: 'The writer produced a complete revised draft of the chapter.\n' }
           if (input.role === 'reader-sim') return { role: 'reader-sim', ok: true, report: { role: 'reader-sim', blind: true, findings: [] } }
           return { role: input.role, ok: true, report: { role: input.role, findings: [], stopCondition: 'taste_only' } }
         }),
@@ -188,5 +188,112 @@ describe('WritingLoopEngine', () => {
     // second run with pre-aborted signal cancels at round boundary
     const aborted = await engine.run('loop-1', ac.signal)
     expect(aborted.stoppingReason).toBe('cancelled')
+  })
+
+  describe('validateWriterDraft', () => {
+    const engine = new WritingLoopEngine(makeDeps().deps)
+
+    it('rejects an empty draft', () => {
+      expect(engine.validateWriterDraft('', 'some reference text')).toEqual(expect.objectContaining({ ok: false }))
+    })
+
+    it('rejects a draft with leftover report JSON markers', () => {
+      expect(engine.validateWriterDraft('prose\n{"role":"writer","stopCondition":"proceed"}', 'some reference text')).toEqual(expect.objectContaining({ ok: false }))
+    })
+
+    it('rejects a fenced code block with no prose', () => {
+      expect(engine.validateWriterDraft('```json\n{"role":"writer","stopCondition":"proceed"}\n```', 'some reference text')).toEqual(expect.objectContaining({ ok: false }))
+    })
+
+    it('rejects a draft shorter than 50% of the reference', () => {
+      const reference = 'This is a moderately long reference paragraph with plenty of text.\n'
+      expect(engine.validateWriterDraft('short', reference)).toEqual(expect.objectContaining({ ok: false }))
+    })
+
+    it('accepts a normal prose draft above the threshold', () => {
+      const reference = 'This is a moderately long reference paragraph with plenty of text.\n'
+      expect(engine.validateWriterDraft('This is a revised paragraph with more substance and content.\n', reference)).toEqual(expect.objectContaining({ ok: true }))
+    })
+
+    it('applies a floor so very short references are still accepted with minimal prose', () => {
+      expect(engine.validateWriterDraft('A draft.', 'hi')).toEqual(expect.objectContaining({ ok: true }))
+    })
+  })
+
+  it('retries a writer that returns empty prose, then writes the valid retry', async () => {
+    let writerCalls = 0
+    const { deps, drafts, events } = makeDeps({
+      executor: {
+        run: vi.fn(async (input: { role: string }): Promise<RoleRunResult> => {
+          if (input.role === 'writer') {
+            writerCalls++
+            return { role: 'writer', ok: true, draft: writerCalls === 1 ? '' : 'The improved draft of the chapter.\n' }
+          }
+          return { role: input.role, ok: true, report: { role: input.role, findings: [], summary: 'ok', stopCondition: 'taste_only' as const } }
+        }),
+      },
+    })
+    const engine = new WritingLoopEngine(deps)
+    const outcome = await engine.run('loop-1')
+    expect(outcome.stoppingReason).toBe('taste_only')
+    expect(writerCalls).toBe(2)
+    expect(events.map((e) => e.type)).toContain('spawn_done')
+    // The valid retry draft should have been written.
+    expect(drafts.get('chapters/ch01.md')).toContain('improved draft')
+  })
+
+  it('hands back with invalid_draft when the writer fails twice', async () => {
+    let writerCalls = 0
+    const { deps, drafts, events } = makeDeps({
+      executor: {
+        run: vi.fn(async (input: { role: string }): Promise<RoleRunResult> => {
+          if (input.role === 'writer') {
+            writerCalls++
+            // First call: empty draft (fenced report residue). Second: too short.
+            return { role: 'writer', ok: true, draft: writerCalls === 1 ? '```json\n{"role":"writer","stopCondition":"proceed"}\n```\n' : 'x' }
+          }
+          return { role: input.role, ok: true, report: { role: input.role, findings: [], summary: 'ok', stopCondition: 'taste_only' as const } }
+        }),
+      },
+    })
+    const engine = new WritingLoopEngine(deps)
+    const outcome = await engine.run('loop-1')
+    expect(outcome.stoppingReason).toBe('invalid_draft')
+    expect(writerCalls).toBe(2)
+    expect(events.map((e) => e.type)).toContain('handback')
+    // The original draft must remain intact.
+    expect(drafts.get('chapters/ch01.md')).toBe('original draft\n')
+  })
+
+  it('repair pass retries and accepts the corrected draft', async () => {
+    let repCall = 0
+    const { deps, drafts } = makeDeps({
+      roundCap: 2,
+      executor: {
+        run: vi.fn(async (input: { role: string; findings?: unknown[] }): Promise<RoleRunResult> => {
+          if (input.role === 'writer') {
+            if (input.findings && input.findings.length > 0) {
+              repCall++
+              return { role: 'writer', ok: true, draft: repCall === 1 ? '' : 'The repaired chapter draft.\n' }
+            }
+            return { role: 'writer', ok: true, draft: 'The initial chapter draft.\n' }
+          }
+          return {
+            role: input.role,
+            ok: true,
+            report: {
+              role: input.role,
+              findings: [{ severity: 'warning', defect: 'needs repair', consequence: 'bad', options: ['fix'] }],
+              summary: 'ok',
+              stopCondition: 'proceed',
+            },
+          }
+        }),
+      },
+    })
+    const engine = new WritingLoopEngine(deps)
+    await engine.run('loop-1')
+    expect(repCall).toBe(2) // retry happened
+    expect(drafts.get('chapters/ch01.md')).toContain('repaired chapter')
   })
 })

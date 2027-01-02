@@ -34,8 +34,12 @@ const job = (): LoopJob => ({
 const criticReport = JSON.stringify({ role: 'critic', findings: [], stopCondition: 'taste_only' })
 
 describe('agents.server integration', () => {
+  const writerProse = 'This is the improved draft of the chapter.\n'
   it('engine + real executor run a full taste_only cycle with a fake LLM', async () => {
-    const llm: LlmFn = async () => ({ text: criticReport })
+    // The LLM does not receive the role, so distinguish via the system prompt.
+    const llm: LlmFn = async (input) => ({
+      text: input.system.includes('loop-writer.md') ? writerProse : criticReport,
+    })
     const executor = createRoleExecutor({
       llm,
       rolePrompt: async (f) => `# ${f}`,
@@ -79,6 +83,11 @@ describe('agents.server integration', () => {
 
   it('does not expose workspace tools to a blind reader and strips comments from its draft payload', async () => {
     const executorInput: { tools?: Record<string, unknown>; messages?: Array<{ content: string }> } = {}
+    const tools = {
+      read_workspace_file: { description: 'must not leak to blind role' },
+      rg_search: { description: 'must not leak' },
+      find_workspace_files: { description: 'must not leak' },
+    }
     const executor = createRoleExecutor({
       llm: async (input) => {
         executorInput.tools = input.tools
@@ -86,7 +95,7 @@ describe('agents.server integration', () => {
         return { text: JSON.stringify({ role: 'reader-sim', blind: true, findings: [] }) }
       },
       rolePrompt: async () => 'blind role',
-      toolsForRole: () => ({ read_workspace_file: { description: 'must not leak to blind role' } }),
+      toolsForRole: () => tools,
       modelRef: () => undefined,
     })
     await executor.run({
@@ -101,6 +110,30 @@ describe('agents.server integration', () => {
     expect(userContent).not.toContain('hidden')
     expect(userContent).not.toContain('../kb/gate.md')
     expect(userContent).toContain('the gate')
+  })
+
+  it('exposes continuity tools to the critic and writer', async () => {
+    const executorInput: { tools?: Record<string, unknown> } = {}
+    const tools = {
+      read_workspace_file: { description: 'allowed' },
+      rg_search: { description: 'allowed' },
+      find_workspace_files: { description: 'allowed' },
+    }
+    const executor = createRoleExecutor({
+      llm: async (input) => {
+        executorInput.tools = input.tools
+        return { text: 'ok' }
+      },
+      rolePrompt: async () => 'role',
+      toolsForRole: () => tools,
+      modelRef: () => undefined,
+    })
+
+    await executor.run({ role: 'critic', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'd', blind: false })
+    expect(executorInput.tools).toEqual(tools)
+
+    await executor.run({ role: 'writer', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'd', blind: false })
+    expect(executorInput.tools).toEqual(tools)
   })
 
   it('returns a persisted needs-input pause when an agent emits a decision payload', async () => {
@@ -193,5 +226,50 @@ describe('agents.server integration', () => {
     const result = await executor.run({ role: 'preflight', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'Draft source.', blind: false })
 
     expect(result.needsInput).toEqual({ question: 'Pick a genre.', options: ['Horror', 'Comedy'], blocking: true })
+  })
+
+  it('returns an empty draft when a writer response consists only of a fenced report', async () => {
+    const report = JSON.stringify({ role: 'writer', blind: false, summary: 'Empty draft test.', findings: [], stopCondition: 'proceed' })
+    const text = `\`\`\`json\n${report}\n\`\`\``
+    const result = await createRoleExecutor({
+      llm: async () => ({ text }),
+      rolePrompt: async () => 'writer',
+      toolsForRole: () => ({}),
+      modelRef: () => undefined,
+    }).run({ role: 'writer', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'original', blind: false })
+
+    expect(result.draft).toBe('')
+  })
+
+  it('returns only the prose when a writer response has prose followed by a fenced report', async () => {
+    const report = JSON.stringify({ role: 'writer', blind: false, summary: 'Prose test.', findings: [], stopCondition: 'proceed' })
+    const prose = 'The revised prose starts here.'
+    const text = `${prose}\n\n\`\`\`json\n${report}\n\`\`\``
+    const result = await createRoleExecutor({
+      llm: async () => ({ text }),
+      rolePrompt: async () => 'writer',
+      toolsForRole: () => ({}),
+      modelRef: () => undefined,
+    }).run({ role: 'writer', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'original', blind: false })
+
+    expect(result.draft).toBe(prose + '\n')
+    expect(result.draft).not.toContain('```')
+  })
+
+  it('preserves fenced code samples that are part of the actual prose', async () => {
+    const report = JSON.stringify({ role: 'writer', blind: false, summary: 'Code test.', findings: [], stopCondition: 'proceed' })
+    const prose = 'Here is some code:\n```javascript\nconsole.log("hello");\n```\nAnd some more text.'
+    const text = `${prose}\n\n` + '```json\n' + report + '\n```'
+    const result = await createRoleExecutor({
+      llm: async () => ({ text }),
+      rolePrompt: async () => 'writer',
+      toolsForRole: () => ({}),
+      modelRef: () => undefined,
+    }).run({ role: 'writer', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'original', blind: false })
+
+    expect(result.draft).toContain('```javascript')
+    expect(result.draft).toContain('console.log("hello");')
+    expect(result.draft).not.toContain('"role"')
+    expect(result.draft).not.toContain('"stopCondition"')
   })
 })

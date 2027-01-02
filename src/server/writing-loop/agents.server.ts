@@ -94,18 +94,20 @@ function extractJson(text: string): unknown {
 }
 
 /**
- * Return the writer's prose draft with any structured report JSON block
- * ({"role": ...}) removed, whether it precedes or follows the prose and
- * whether or not it validates against the report schema. Scanning for a
- * balanced object that contains a "role" key keeps ordinary braces in the
- * prose intact. Falls back to the trimmed text when no report block is present.
+ * Character codes used by report-stripping logic.
  */
-function stripReportJson(text: string): string {
-  const OPEN = '{'
-  const CLOSE = '}'
-  const QUOTE = '"'
-  const BACKSLASH = String.fromCharCode(92)
-  const NL = String.fromCharCode(10)
+const OPEN = '{'
+const CLOSE = '}'
+const QUOTE = '"'
+const BACKSLASH = String.fromCharCode(92)
+const NL = String.fromCharCode(10)
+const TRIPLE = '```'
+
+/**
+ * Find the character range of the first balanced JSON object in `text` that
+ * contains a `"role"` key. Returns `{ start, end }` inclusive, or `null`.
+ */
+function findReportJsonRange(text: string): { start: number; end: number } | null {
   let cursor = text.indexOf(OPEN)
   while (cursor !== -1) {
     let depth = 0
@@ -122,16 +124,78 @@ function stripReportJson(text: string): string {
       else if (ch === CLOSE) { depth--; if (depth === 0) { end = i; break } }
     }
     if (end !== -1 && text.slice(cursor, end + 1).includes(QUOTE + 'role' + QUOTE)) {
-      let draft = text.slice(0, cursor) + NL + text.slice(end + 1)
-      const triple = NL + NL + NL
-      const double = NL + NL
-      while (draft.includes(triple)) draft = draft.split(triple).join(double)
-      while (draft.startsWith(NL)) draft = draft.slice(1)
-      while (draft.endsWith(NL)) draft = draft.slice(0, -1)
-      return draft ? draft + NL : ''
+      return { start: cursor, end }
     }
     cursor = text.indexOf(OPEN, cursor + 1)
   }
+  return null
+}
+
+/**
+ * Normalize a stripped draft: collapse excess blank lines and trim.
+ */
+function normalizeDraft(draft: string): string {
+  const triple = NL + NL + NL
+  const double = NL + NL
+  let result = draft
+  while (result.includes(triple)) result = result.split(triple).join(double)
+  while (result.startsWith(NL)) result = result.slice(1)
+  while (result.endsWith(NL)) result = result.slice(0, -1)
+  return result ? result + NL : ''
+}
+
+/**
+ * Return the writer's prose draft with any structured report JSON block
+ * (`{"role": ...}`) removed. Handles two report formats:
+ *
+ * 1. A fenced code block whose entire content is a single report object,
+ *    e.g. ` ```json\n{...}\n``` `. The fence is removed entirely so no
+ *    residue reaches the draft. Genuine code fences containing other content
+ *    are left untouched.
+ * 2. A bare (unfenced) report object embedded in the prose.
+ *
+ * The report may precede or follow the prose. Scanning for a balanced object
+ * containing a `"role"` key keeps ordinary braces in the prose intact.
+ * If no report block is found, the trimmed text is returned.
+ */
+function stripReportJson(text: string): string {
+  // 1. Try to strip a ``` fence that wraps a report object exclusively.
+  let fenceIdx = text.indexOf(TRIPLE)
+  while (fenceIdx !== -1) {
+    // A fence must begin at the start of a line (or start of text).
+    if (fenceIdx === 0 || text[fenceIdx - 1] === NL) {
+      const innerStart = text.indexOf(NL, fenceIdx + 3)
+      if (innerStart !== -1) {
+        // Search for the closing fence line starting from after the opening line.
+        let closeIdx = text.indexOf(TRIPLE, innerStart + 1)
+        while (closeIdx !== -1) {
+          if (closeIdx === 0 || text[closeIdx - 1] === NL) {
+            // Inner content excludes the trailing newline before the closing fence.
+            const innerEnd = closeIdx > 0 && text[closeIdx - 1] === NL ? closeIdx - 1 : closeIdx
+            const inner = text.slice(innerStart + 1, innerEnd)
+            const trimmed = inner.trim()
+            const range = findReportJsonRange(trimmed)
+            // The fence is report-only if the JSON object spans all of the trimmed inner.
+            if (range && range.start === 0 && range.end === trimmed.length - 1) {
+              const before = text.slice(0, fenceIdx)
+              const after = text.slice(closeIdx + 3)
+              return normalizeDraft(before + NL + after)
+            }
+          }
+          closeIdx = text.indexOf(TRIPLE, closeIdx + 3)
+        }
+      }
+    }
+    fenceIdx = text.indexOf(TRIPLE, fenceIdx + 3)
+  }
+
+  // 2. Fall back to stripping a bare report object from the prose.
+  const range = findReportJsonRange(text)
+  if (range) {
+    const draft = text.slice(0, range.start) + NL + text.slice(range.end + 1)
+    return normalizeDraft(draft)
+  }
+
   return text.trimEnd() + NL
 }
 
@@ -144,7 +208,7 @@ export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
       // tools. The blind guarantee is enforced here, not by the model.
       const toolSet = input.blind || input.role === 'character-sim' ? {} : opts.toolsForRole(input.role)
       const resumeAnswer = typeof input.brief?.resumeAnswer === 'string' ? input.brief.resumeAnswer : ''
-      const briefContent = [`Goal:\n${input.brief.goal ?? ''}`, `Fixed — preserve:\n${input.brief.fixed}`, `Open — may change:\n${input.brief.open}`, `Target reader:\n${input.brief.targetReader}`].join('\n\n')
+      const briefContent = [`Goal:\n${input.brief.goal ?? ''}`, `Source:\n${input.brief.sourcePath ?? 'Unknown'}`, `Fixed — preserve:\n${input.brief.fixed}`, `Open — may change:\n${input.brief.open}`, `Target reader:\n${input.brief.targetReader}`].join('\n\n')
       const system = `${brief}\n\n---\n${rolePrompt}`
 
       let payload = ''
@@ -180,10 +244,12 @@ export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
         // The writer may emit prose then a JSON report, a JSON report then
         // prose, or just prose. Always strip the report JSON so a report that
         // fails schema validation (e.g. findings as strings) can't leak the
-        // raw JSON into the draft and its diff.
+        // raw JSON into the draft and its diff. The stripped result is returned
+        // as-is; an empty result means the writer produced no prose, which
+        // the engine treats as a failed attempt and handles via retry/handback.
         const report = parseReport('critic', text)
         const draft = stripReportJson(text)
-        return { role: 'writer', ok: true, draft: draft || input.draftText, report }
+        return { role: 'writer', ok: true, draft, report }
       }
 
       // Reviewing roles: expect a JSON report.

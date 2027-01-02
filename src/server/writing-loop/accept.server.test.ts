@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { contentHash, mergeDraftIntoSource, applyAccept, applyReject } from './accept.server'
+import { contentHash, mergeDraftIntoSource, applyAccept, applyReject, assertDraftAcceptable } from './accept.server'
 
 const BASE = 'Alpha paragraph.\n\nBeta paragraph.\n\nGamma paragraph.\n'
 const AI = 'Alpha rewritten.\n\nBeta paragraph.\n\nGamma paragraph.\n\nDelta added.\n'
@@ -10,6 +10,26 @@ describe('contentHash', () => {
     expect(contentHash('x')).toBe(contentHash('x'))
     expect(contentHash('x')).not.toBe(contentHash('y'))
     expect(contentHash('x')).toHaveLength(64)
+  })
+})
+
+describe('assertDraftAcceptable', () => {
+  it('rejects an empty draft', () => {
+    expect(() => assertDraftAcceptable(BASE, '')).toThrow(/draft_invalid.*empty/)
+    expect(() => assertDraftAcceptable(BASE, '   \n  ')).toThrow(/draft_invalid.*empty/)
+  })
+
+  it('rejects a draft that deletes most of the source', () => {
+    // A single short line relative to a long base.
+    expect(() => assertDraftAcceptable(BASE, 'tiny')).toThrow(/draft_invalid/)
+  })
+
+  it('accepts a normal draft that preserves most content', () => {
+    expect(() => assertDraftAcceptable(BASE, AI)).not.toThrow()
+  })
+
+  it('applies a floor so very short sources are not rejected', () => {
+    expect(() => assertDraftAcceptable('hi', 'A short draft.')).not.toThrow()
   })
 })
 

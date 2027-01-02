@@ -99,20 +99,36 @@ describe('LoopService', () => {
   })
 
   it('settles an immediate run before the service is closed', async () => {
-    const { job, scheduled } = await service.create({ artifactPath: 'chapters/01.md', brief: 'Review the chapter.' })
+    const writerService = new LoopService({
+      workspaceDir,
+      workspaceId: 'workspace-test',
+      dbPath,
+      llm: async () => ({ text: 'This is the improved draft of the chapter.\n' }),
+      modelRef: () => undefined,
+      now: () => new Date('2027-01-01T00:00:00Z'),
+    })
+    const { job, scheduled } = await writerService.create({ artifactPath: 'chapters/01.md', brief: 'Review the chapter.' })
     expect(scheduled).toBe(false)
-    await service.waitForBackgroundRuns()
-    expect(await service.get(job.id)).toMatchObject({ status: 'ready' })
+    await writerService.waitForBackgroundRuns()
+    expect(await writerService.get(job.id)).toMatchObject({ status: 'ready' })
     expect(await readFile(join(workspaceDir, '.work', 'loops', job.id, 'handback.json'), 'utf8')).toContain('roundsCompleted')
   })
 
   it('rehydrates and fires an overdue persisted one-shot schedule on start', async () => {
-    const { job } = await service.create({
+    const writerService = new LoopService({
+      workspaceDir,
+      workspaceId: 'workspace-test',
+      dbPath,
+      llm: async () => ({ text: 'This is the improved draft of the chapter.\n' }),
+      modelRef: () => undefined,
+      now: () => new Date('2027-01-01T00:00:00Z'),
+    })
+    const { job } = await writerService.create({
       artifactPath: 'chapters/01.md',
       brief: 'Run after service restart.',
       schedule: { kind: 'once', at: '2027-01-02T00:00:00Z', timezone: 'UTC' },
     })
-    service.scheduler().stopAll()
+    writerService.scheduler().stopAll()
     const store = await openLoopStoreSession(dbPath)
     try {
       await store.run('UPDATE loop_jobs SET next_run_at=? WHERE id=?', '2026-12-30T23:59:00Z', job.id)
@@ -123,7 +139,7 @@ describe('LoopService', () => {
       workspaceDir,
       workspaceId: 'workspace-test',
       dbPath,
-      llm: async () => ({ text: 'unused' }),
+      llm: async () => ({ text: 'This is the improved draft of the chapter.\n' }),
       modelRef: () => undefined,
       now: () => new Date('2027-01-01T00:00:00Z'),
     })

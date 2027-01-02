@@ -12,4 +12,6 @@ style/KB context. You MAY write only to `.work/drafts/<loopId>/...` via
   between surface swaps, STOP repairing lines and signal `stopCondition:
   "no_improvement"` so the orchestrator can cold-redraft (if a round remains) or
   hand back.
-- Emit the repaired draft via write_draft, then `{"role":"writer","blind":false,"summary":"...","findings":[...],"stopCondition":"no_improvement"|"proceed"}`.
+- Emit your final message as the complete revised prose, then one JSON object:
+  `{"role":"writer","blind":false,"summary":"...","findings":[...],"stopCondition":"no_improvement"|"proceed"}`. Do NOT wrap the JSON object in a code fence;
+  the report must be a bare JSON object following the prose.

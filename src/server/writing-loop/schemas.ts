@@ -40,7 +40,7 @@ export const HandbackSchema = z.object({
   sourceHash: z.string().optional(),
   modelRefs: z.record(z.string(), z.string()).optional(),
   handbackAt: z.string().optional(),
-  stoppingReason: z.enum(['taste_only', 'round_cap', 'no_improvement', 'author_decision', 'cancelled', 'error', 'needs_input']),
+  stoppingReason: z.enum(['taste_only', 'round_cap', 'no_improvement', 'author_decision', 'cancelled', 'error', 'needs_input', 'invalid_draft']),
   roundsCompleted: z.number().int().nonnegative(),
   coverage: z
     .array(

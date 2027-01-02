@@ -11,6 +11,63 @@ import type { ArtifactType, LoopDeps, LoopSnapshot, RoleInput } from './types'
 import type { Finding, Handback, NeedsInputResult, RoleRunResult } from './schemas'
 import type { LoopJob } from './loop-store.server'
 
+/**
+ * Minimum acceptable draft length as a share of the reference text (the source or
+ * a snapshot it is being derived from). A tightening pass is allowed to cut
+ * material, but a result below this threshold almost always means the writer
+ * emitted an empty, report-only, or degenerate response. Tunable so it can be
+ * relaxed for very short artifacts.
+ */
+const MIN_DRAFT_SHARE = 0.5
+
+/**
+ * A writer result is rejected when the draft is empty, contains only a report
+ * residue, or is implausibly shorter than the reference it derives from. These
+ * are the conditions that previously caused an empty draft to overwrite real
+ * prose; the engine retries once and then hands back.
+ */
+interface DraftValidation {
+  ok: true
+  draft: string
+}
+interface DraftRejection {
+  ok: false
+  reason: string
+}
+
+/**
+ * Validate a writer-produced draft against its reference text. Returns a
+ * rejection with a human-readable reason, or the accepted draft.
+ */
+function validateWriterDraft(draft: string, reference: string): DraftValidation | DraftRejection {
+  const trimmed = draft.trim()
+  if (trimmed === '') return { ok: false, reason: 'writer produced no prose' }
+
+  // Reject any leftover report markers that stripReportJson should already have
+  // removed — a last line of defense against a malformed writer report leaking
+  // into the draft.
+  if (trimmed.includes('"role"') && trimmed.includes('"stopCondition"')) {
+    return { ok: false, reason: 'writer report JSON leaked into the draft' }
+  }
+
+  // Reject leftover fenced report residue (e.g. an empty ```json ``` block
+  // where all content lines are fences or report markers).
+  const lines = trimmed.split('\n')
+  const fenceLines = lines.filter((line) => line.trim() === '```' || /^```[a-zA-Z]*\s*$/.test(line.trim()))
+  if (lines.length > 0 && fenceLines.length === lines.length) {
+    return { ok: false, reason: 'writer produced a code fence with no prose' }
+  }
+
+  // Reject implausibly short results relative to the reference text. Short
+  // reference texts get a small floor so they are not rejected outright.
+  const minLen = Math.min(Math.ceil(reference.length * MIN_DRAFT_SHARE), Math.max(reference.length - 500, 50))
+  if (trimmed.length < minLen) {
+    return { ok: false, reason: `writer draft (${trimmed.length} chars) is below the minimum share of the reference (${reference.length} chars)` }
+  }
+
+  return { ok: true, draft: trimmed + '\n' }
+}
+
 export interface LoopOutcome {
   stoppingReason: string
   roundsCompleted: number
@@ -58,6 +115,72 @@ export class WritingLoopEngine {
     this.sourceRelPath = deps.sourceRelPath
   }
 
+  /** Exposed for testing. */
+  validateWriterDraft(draft: string, reference: string) {
+    return validateWriterDraft(draft, reference)
+  }
+
+  /**
+   * Run a writer role with one retry on a rejected draft. On the second
+   * rejection the loop hands back with `invalid_draft` instead of overwriting
+   * the draft tree. The `reference` is the source or snapshot the draft is
+   * derived from, used for the length check.
+   */
+  private async runWriterWithRetry(
+    jobId: string,
+    round: number,
+    signal: AbortSignal | undefined,
+    input: Partial<RoleInput>,
+    reference: string,
+  ): Promise<{ accepted: false; needsInput?: NeedsInputResult } | { accepted: true; draft: string; report?: RoleRunResult['report'] }> {
+    const attempt = async (): Promise<RoleRunResult> => {
+      const spawn = await this.deps.executor.run(
+        { role: 'writer', artifactType: this.artifactType, brief: this.brief, blind: false, ...input },
+        signal,
+      )
+      return spawn
+    }
+
+    for (let retry = 0; retry < 2; retry++) {
+      const result = await attempt()
+      if (result.needsInput) {
+        await this.deps.store.appendEvent(jobId, 'spawn_done', { role: 'writer', ok: false, blind: false, reason: 'needs_input' })
+        return { accepted: false, needsInput: result.needsInput }
+      }
+      if (!result.draft) {
+        await this.deps.store.appendEvent(jobId, 'spawn_done', { role: 'writer', ok: false, blind: false, reason: 'writer returned no draft' })
+        if (retry === 0) continue
+        return { accepted: false }
+      }
+      const check = validateWriterDraft(result.draft ?? '', reference)
+      if (check.ok) {
+        await this.deps.store.appendEvent(jobId, 'spawn_done', { role: 'writer', ok: true, blind: false })
+        return { accepted: true, draft: check.draft, report: result.report }
+      }
+      await this.deps.store.appendEvent(jobId, 'spawn_done', { role: 'writer', ok: false, blind: false, reason: check.reason })
+      if (retry === 0) continue
+      // Second rejection: hand back with invalid_draft.
+      await this.deps.store.appendEvent(jobId, 'handback', { stopReason: 'invalid_draft', reason: check.reason, roundsCompleted: round })
+      const draftPath = this.deps.fs.draftPathFor(this.sourceRelPath)
+      await this.deps.onHandback({
+        artifactPath: this.sourceRelPath,
+        artifactType: this.artifactType,
+        draftPath,
+        stoppingReason: 'invalid_draft',
+        roundsCompleted: round,
+        changesByRound: [`draft rejected: ${check.reason}`],
+        openDefects: [],
+        authorDecisions: [],
+        proposedCanonUpdates: [],
+        proposedNotes: [],
+        proposedKbMetricUpdates: [],
+      })
+      return { accepted: false }
+    }
+    // Unreachable: the loop above always returns.
+    return { accepted: false }
+  }
+
   async run(jobId: string, signal?: AbortSignal): Promise<LoopOutcome> {
     const job = await this.deps.store.getJob(jobId)
     if (!job) throw new Error(`Loop job not found: ${jobId}`)
@@ -89,17 +212,23 @@ export class WritingLoopEngine {
     }
 
     // Draft / initial revision.
-    const draftResult: RoleRunResult = preflightNeedsInput
-      ? { role: 'writer', ok: false, needsInput: preflightNeedsInput }
-      : await run('writer', { draftText: source, brief: this.brief, findings: [], blind: false })
-    if (draftResult.needsInput) {
+    if (preflightNeedsInput) {
       await this.deps.store.transitionJob({ id: jobId, from: 'running', to: 'needs_input', set: { stop_reason: 'prelude_decision' } })
-      await this.deps.store.appendEvent(jobId, 'needs_input', { ...draftResult.needsInput })
-      if (preflightNeedsInput) await this.deps.store.appendEvent(jobId, 'preflight', { requiresDecision: true })
-      await this.deps.onHandback(makeNeedsInputHandback(this.sourceRelPath, this.artifactType, draftResult.needsInput, 0))
+      await this.deps.store.appendEvent(jobId, 'needs_input', { ...preflightNeedsInput })
+      await this.deps.store.appendEvent(jobId, 'preflight', { requiresDecision: true })
+      await this.deps.onHandback(makeNeedsInputHandback(this.sourceRelPath, this.artifactType, preflightNeedsInput, 0))
       return { stoppingReason: 'needs_input', roundsCompleted: 0 }
     }
-    let draftText = draftResult.draft ?? source
+    const draftAttempt = await this.runWriterWithRetry(jobId, 0, signal, { draftText: source, brief: this.brief, findings: [], blind: false }, source)
+    if (!draftAttempt.accepted) {
+      if (draftAttempt.needsInput) {
+        await this.deps.store.transitionJob({ id: jobId, from: 'running', to: 'needs_input', set: { stop_reason: 'prelude_decision' } })
+        await this.deps.store.appendEvent(jobId, 'needs_input', { ...draftAttempt.needsInput })
+        await this.deps.onHandback(makeNeedsInputHandback(this.sourceRelPath, this.artifactType, draftAttempt.needsInput, 0))
+      }
+      return { stoppingReason: draftAttempt.needsInput ? 'needs_input' : 'invalid_draft', roundsCompleted: 0 }
+    }
+    let draftText = draftAttempt.draft
     await this.deps.fs.writeDraft(this.sourceRelPath, draftText)
 
     let round = 0
@@ -199,14 +328,17 @@ export class WritingLoopEngine {
       if (stopConditions.includes('no_improvement')) {
         if (round < this.roundCap) {
           // Cold redraft from scratch (new version), then keep reviewing.
-          const cold = await run('writer', { draftText: snap.text, brief: this.brief, findings: allFindings, blind: false })
-          if (cold.needsInput) {
-            await this.deps.store.transitionJob({ id: jobId, from: 'running', to: 'needs_input', set: { stop_reason: 'review_decision' } })
-            await this.deps.store.appendEvent(jobId, 'needs_input', { ...cold.needsInput })
-            await this.deps.onHandback(makeNeedsInputHandback(this.sourceRelPath, this.artifactType, cold.needsInput, round))
-            return { stoppingReason: 'needs_input', roundsCompleted: round }
+          const cold = await this.runWriterWithRetry(jobId, round, signal, { draftText: snap.text, brief: this.brief, findings: allFindings, blind: false }, snap.text)
+          if (!cold.accepted) {
+            if (cold.needsInput) {
+              await this.deps.store.transitionJob({ id: jobId, from: 'running', to: 'needs_input', set: { stop_reason: 'review_decision' } })
+              await this.deps.store.appendEvent(jobId, 'needs_input', { ...cold.needsInput })
+              await this.deps.onHandback(makeNeedsInputHandback(this.sourceRelPath, this.artifactType, cold.needsInput, round))
+            }
+            stoppingReason = cold.needsInput ? 'needs_input' : 'invalid_draft'
+            break
           }
-          draftText = cold.draft ?? draftText
+          draftText = cold.draft
           await this.deps.fs.writeDraft(this.sourceRelPath, draftText)
           changesByRound.push(`cold redraft at round ${round}`)
           continue
@@ -220,14 +352,17 @@ export class WritingLoopEngine {
       if (previousStop && previousStop === 'proceed' && current === 'proceed' && repairNeeded) {
         // Another pass did not change the defect category -> no improvement.
         if (round < this.roundCap) {
-          const cold = await run('writer', { draftText: snap.text, brief: this.brief, findings: allFindings, blind: false })
-          if (cold.needsInput) {
-            await this.deps.store.transitionJob({ id: jobId, from: 'running', to: 'needs_input', set: { stop_reason: 'review_decision' } })
-            await this.deps.store.appendEvent(jobId, 'needs_input', { ...cold.needsInput })
-            await this.deps.onHandback(makeNeedsInputHandback(this.sourceRelPath, this.artifactType, cold.needsInput, round))
-            return { stoppingReason: 'needs_input', roundsCompleted: round }
+          const cold = await this.runWriterWithRetry(jobId, round, signal, { draftText: snap.text, brief: this.brief, findings: allFindings, blind: false }, snap.text)
+          if (!cold.accepted) {
+            if (cold.needsInput) {
+              await this.deps.store.transitionJob({ id: jobId, from: 'running', to: 'needs_input', set: { stop_reason: 'review_decision' } })
+              await this.deps.store.appendEvent(jobId, 'needs_input', { ...cold.needsInput })
+              await this.deps.onHandback(makeNeedsInputHandback(this.sourceRelPath, this.artifactType, cold.needsInput, round))
+            }
+            stoppingReason = cold.needsInput ? 'needs_input' : 'invalid_draft'
+            break
           }
-          draftText = cold.draft ?? draftText
+          draftText = cold.draft
           await this.deps.fs.writeDraft(this.sourceRelPath, draftText)
           changesByRound.push(`cold redraft at round ${round}`)
           previousStop = null
@@ -240,14 +375,17 @@ export class WritingLoopEngine {
 
       // Repair pass: writers fix objective findings on the snapshot version.
       if (allFindings.filter((f) => (f.severity ?? 'warning') === 'warning' || f.severity === 'error').length > 0) {
-        const rep = await run('writer', { draftText: snap.text, brief: this.brief, findings: allFindings, blind: false })
-        if (rep.needsInput) {
-          await this.deps.store.transitionJob({ id: jobId, from: 'running', to: 'needs_input', set: { stop_reason: 'review_decision' } })
-          await this.deps.store.appendEvent(jobId, 'needs_input', { ...rep.needsInput })
-          await this.deps.onHandback(makeNeedsInputHandback(this.sourceRelPath, this.artifactType, rep.needsInput, round))
-          return { stoppingReason: 'needs_input', roundsCompleted: round }
+        const rep = await this.runWriterWithRetry(jobId, round, signal, { draftText: snap.text, brief: this.brief, findings: allFindings, blind: false }, snap.text)
+        if (!rep.accepted) {
+          if (rep.needsInput) {
+            await this.deps.store.transitionJob({ id: jobId, from: 'running', to: 'needs_input', set: { stop_reason: 'review_decision' } })
+            await this.deps.store.appendEvent(jobId, 'needs_input', { ...rep.needsInput })
+            await this.deps.onHandback(makeNeedsInputHandback(this.sourceRelPath, this.artifactType, rep.needsInput, round))
+          }
+          stoppingReason = rep.needsInput ? 'needs_input' : 'invalid_draft'
+          break
         }
-        draftText = rep.draft ?? draftText
+        draftText = rep.draft
         await this.deps.fs.writeDraft(this.sourceRelPath, draftText)
         repairNeeded = true
         changesByRound.push(`round ${round} repair`)

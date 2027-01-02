@@ -19,6 +19,31 @@ export function contentHash(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
 }
 
+const MIN_ACCEPT_DRAFT_SHARE = 0.5
+
+/**
+ * Validate a draft before accepting it into the real document. Throws when the
+ * draft is empty or deletes most of the base content (which would silently
+ * wipe the author's prose), so the UI can surface a clear error instead.
+ */
+export function assertDraftAcceptable(baseContent: string, draftContent: string): void {
+  const trimmed = draftContent.trim()
+  if (trimmed === '') {
+    throw new Error('draft_invalid: the draft is empty')
+  }
+
+  const baseTrimmed = baseContent.trim()
+  if (baseTrimmed.length > 0) {
+    const minLen = Math.min(
+      Math.ceil(baseTrimmed.length * MIN_ACCEPT_DRAFT_SHARE),
+      Math.max(baseTrimmed.length - 500, 50),
+    )
+    if (trimmed.length < minLen) {
+      throw new Error(`draft_invalid: the draft (${trimmed.length} chars) deletes most of the source (${baseTrimmed.length} chars)`)
+    }
+  }
+}
+
 /**
  * Merge a draft (produced from `baseContent`) into `currentSource` (the real
  * file as it is now). Returns the merged paragraphs, conflict count, and
@@ -32,6 +57,7 @@ export function mergeDraftIntoSource(
   draftContent: string,
   currentSource: string,
 ): AcceptResult {
+  assertDraftAcceptable(baseContent, draftContent)
   const base = splitParas(baseContent)
   const ai = splitParas(draftContent)
   const current = splitParas(currentSource)
