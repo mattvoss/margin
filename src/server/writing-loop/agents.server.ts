@@ -21,15 +21,20 @@ interface ChatMessage {
   content: string
 }
 
+export interface LlmToolCall {
+  toolName: string
+  input: Record<string, unknown>
+}
+
 export interface LlmFn {
-  /** Runs the agent turn; returns the raw model text. */
+  /** Runs the agent turn; returns the raw model text and any tool calls it made. */
   (input: {
     system: string
     messages: ChatMessage[]
     tools: Record<string, unknown>
     signal?: AbortSignal
     model?: string
-  }): Promise<{ text: string }>
+  }): Promise<{ text: string; toolCalls?: LlmToolCall[] }>
 }
 
 export interface ExecutorOptions {
@@ -120,7 +125,10 @@ export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
       const res = await opts.llm({ system, messages, tools: toolSet, signal, model: opts.modelRef(input.role) })
       const text = res.text
 
-      let needsInput = extractNeedsInput(text)
+      // An explicit set_needs_input tool call pauses the loop regardless of the
+      // final text: models frequently emit the tool call with no follow-up JSON,
+      // so parsing result.text alone would miss the pause.
+      let needsInput = extractToolNeedsInput(res.toolCalls) ?? extractNeedsInput(text)
       if (!needsInput && input.role === 'preflight' && extractJson(text) === null && /\b(?:need|require|must|whether|which|what)\b.{0,120}\b(?:answer|decision|clarif|choose|know|before)\b/i.test(text)) {
         needsInput = { question: text.trim().slice(0, 1000), options: [], blocking: true }
       }
@@ -178,5 +186,17 @@ function extractNeedsInput(text: string): { question: string; options: string[];
     question: pause.question,
     options: Array.isArray(pause.options) ? pause.options.filter((option): option is string => typeof option === 'string') : [],
     blocking: pause.blocking !== false,
+  }
+}
+
+function extractToolNeedsInput(toolCalls: LlmToolCall[] | undefined): { question: string; options: string[]; blocking: boolean } | undefined {
+  const call = toolCalls?.find((toolCall) => toolCall.toolName === 'set_needs_input')
+  if (!call) return undefined
+  const input = call.input as { question?: unknown; options?: unknown; blocking?: unknown }
+  if (typeof input.question !== 'string' || !input.question.trim()) return undefined
+  return {
+    question: input.question,
+    options: Array.isArray(input.options) ? input.options.filter((option): option is string => typeof option === 'string') : [],
+    blocking: input.blocking !== false,
   }
 }

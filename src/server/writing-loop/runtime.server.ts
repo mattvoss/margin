@@ -41,7 +41,7 @@ export async function createEndpointLlm(settings: Awaited<ReturnType<typeof requ
       abortSignal: signal,
       temperature: 0.4,
     })
-    return { text: result.text }
+    return { text: result.text, toolCalls: result.toolCalls.map((call) => ({ toolName: call.toolName, input: call.input as Record<string, unknown> })) }
   }
 }
 

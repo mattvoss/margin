@@ -141,4 +141,16 @@ describe('agents.server integration', () => {
 
     expect(result.needsInput?.question).toContain('betrayal')
   })
+
+  it('honors a set_needs_input tool call even when the model emits no final JSON', async () => {
+    const executor = createRoleExecutor({
+      llm: async () => ({ text: '', toolCalls: [{ toolName: 'set_needs_input', input: { question: 'Pick a genre.', options: ['Horror', 'Comedy'], blocking: true } }] }),
+      rolePrompt: async () => 'preflight',
+      toolsForRole: () => ({}),
+      modelRef: () => undefined,
+    })
+    const result = await executor.run({ role: 'preflight', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'Draft source.', blind: false })
+
+    expect(result.needsInput).toEqual({ question: 'Pick a genre.', options: ['Horror', 'Comedy'], blocking: true })
+  })
 })

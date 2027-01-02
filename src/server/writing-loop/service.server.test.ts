@@ -81,6 +81,23 @@ describe('LoopService', () => {
     await pausingService.stopScheduler()
   })
 
+  it('pauses when the model signals needs-input via a tool call with no final JSON', async () => {
+    const toolOnlyService = new LoopService({
+      workspaceDir,
+      workspaceId: 'workspace-tool-only',
+      dbPath,
+      llm: async () => ({ text: '', toolCalls: [{ toolName: 'set_needs_input', input: { question: 'Which direction should the story take?', options: ['Horror', 'Comedy', 'Drama', 'Sci-Fi'] } }] }),
+      modelRef: () => undefined,
+      now: () => new Date('2027-01-01T00:00:00Z'),
+    })
+    const { job } = await toolOnlyService.create({ artifactPath: 'chapters/01.md', brief: 'Empty brief; pause via tool call only.' })
+    await toolOnlyService.waitForBackgroundRuns()
+
+    expect(await toolOnlyService.get(job.id)).toMatchObject({ status: 'needs_input' })
+    expect(await toolOnlyService.handback(job.id)).toMatchObject({ needsInput: { question: 'Which direction should the story take?' } })
+    await toolOnlyService.stopScheduler()
+  })
+
   it('settles an immediate run before the service is closed', async () => {
     const { job, scheduled } = await service.create({ artifactPath: 'chapters/01.md', brief: 'Review the chapter.' })
     expect(scheduled).toBe(false)
