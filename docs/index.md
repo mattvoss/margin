@@ -22,6 +22,7 @@ Instead of treating AI as a chat window, Margin integrates it directly into the 
 - [Getting Started](./getting-started.md) -- System requirements, installation, and first launch.
 - [Configuration](./configuration/workspaces.md) -- All settings explained: workspaces, appearance, context, endpoints, harness, images.
 - [Writing Guide](./writing-guide.md) -- How AI assist works, character profiles, style guides, manifests, custom prompts, and images.
+- [Writing Loop](./configuration/writing-loop.md) -- Schedule a separate draft-and-review run, inspect its handback, and accept or reject without silently overwriting newer edits.
 - [Debugging](./debugging.md) -- Inspecting AI logs and prompts, local telemetry, and fixing common image issues.
 
 ### Quick Links

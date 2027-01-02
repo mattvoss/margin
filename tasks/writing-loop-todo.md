@@ -185,47 +185,59 @@ Baseline gates for every phase: `npm test`, `npm run typecheck`, `npm run lint`.
 - [x] Add `api.loops`, `api.loops.$id`, SSE events, cancel, resume, draft,
       accept, stale-merge confirmation, and reject routes. Route tree generated.
 - [x] Service tests (8 behaviors) and route contract tests (7 scenarios).
-- [x] Source snapshots are persisted; stale accepts return a merge preview
-      without writing. Conflict previews are also never written automatically.
-- [ ] Add a hunk-level author resolution payload for overlapping conflicts;
-      current behavior returns conflict hunks and keeps live source untouched.
+- [x] Source snapshots and workspace gitignore are persisted; stale accepts
+      return a merge preview without writing; explicit confirmation verifies
+      the displayed source hash before writing.
+- [x] Confirmed accept removes the draft tree; reject removes only that loop's
+      draft tree.
+- [x] One-shot cron jobs rehydrate on a fresh service; overdue jobs are claimed
+      once on startup. Interrupted `running` jobs become `failed`; queued jobs
+      resume in background.
+- [x] Blind reader input is clean-read prose and reader/character-sim receive
+      no workspace tools; hidden workspace paths are blocked by the scoped tool.
+- [~] Add a hunk-level author resolution payload for overlapping conflicts;
+      conflict hunks are returned and displayed, and the live source stays
+      untouched. Interactive per-hunk resolution is deferred to a later slice.
 
 ---
 
 ## Phase 7 — UI (shadcn)
 
-- [ ] Add missing shadcn components via CLI if needed (`sheet`, `alert`,
+- [x] Add missing shadcn components via CLI if needed (`sheet`, `alert`,
       possibly `table`); do not add a custom design system.
-- [ ] Implement `RunLoopDialog.tsx`:
-  - [ ] Artifact display + type selector; brief/fixed/open/target reader;
-        coverage summary by type; round cap; schedule field (Start now /
-        Schedule for datetime with timezone); role model overrides display;
-        destination `.work/drafts/…` preview; validation warnings; submit
-        states/errors.
-- [ ] Implement schedule field with native datetime or shadcn controls; show
+- [x] Implement `RunLoopDialog.tsx`:
+  - [x] Artifact display + type selector; brief/fixed/open/target reader;
+        round cap; schedule field (Start now / Schedule for datetime with
+        timezone); role model defaults display; destination `.work/drafts/…`
+        preview; validation warnings; submit states/errors.
+- [x] Implement schedule field with native datetime or shadcn controls; show
       next run/timezone; no recurrence UI in v1.
-- [ ] Add "Run writing loop…" entry in editor header and sidebar context menu.
-- [ ] Implement `LoopsPanel.tsx` (Sheet) + status badge/list:
-  - [ ] Fetch list; live updates via SSE hook; statuses/empty/loading/error
+- [x] Add "Run writing loop…" entry in editor header.
+- [x] Implement `LoopsPanel.tsx` (Sheet) + status badge/list:
+  - [x] Fetch list; detail updates via SSE; statuses/empty/loading/error
         states; click opens detail; filter by document/status if cheap.
-- [ ] Implement `useLoopEvents.ts` SSE hook with reconnect from last seq.
-- [ ] Implement `LoopDetail.tsx`:
-  - [ ] Tabs Overview / Rounds / Draft / Handback / Log using shadcn Tabs,
-        Collapsible, Progress, Tabs content, ScrollArea.
-  - [ ] Needs-input card with answer textarea/options and Resume + Cancel
+- [x] Implement SSE reconnect from last durable event sequence in `LoopDetail`.
+- [x] Implement `LoopDetail.tsx`:
+  - [x] Tabs Overview / Rounds / Draft / Handback / Activity using shadcn Tabs
+        and ScrollArea.
+  - [x] Needs-input card with answer textarea/options and Resume + Cancel
         (`AlertDialog`).
-  - [ ] Draft diff view and clean-read preview ("what the blind reader saw").
-  - [ ] Handback: changes by round, open defects with consequence/options,
-        author decisions, proposed notes/canon checkboxes; Accept / Accept
-        selected / Reject; conflict resolution UI reusing existing diff merge
-        controls.
-  - [ ] Cancel scheduled/running; live log rendering with tool/spawn lines.
-- [ ] Toasts for ready/needs_input/failed via existing sonner; header badge.
-- [ ] Settings: loop defaults section (round cap, concurrency, timezone,
-      missed-run policy, ai-check backend); loop roles appear in Agents settings
-      for per-role endpoint/model.
-- [ ] Component tests for dialog validation, panel states, needs-input resume,
-      accept/reject actions; reuse existing test utilities.
+- [x] Draft diff view and clean-read preview ("what the blind reader saw").
+  - [x] Handback: changes by round, open defects with consequence/options,
+        author decisions; accept/reject actions; stale merge preview and
+        explicit confirmation. Canon application remains intentionally absent.
+  - [x] Cancel scheduled/running; live activity/round rendering.
+- [x] Toasts for create/resolve/error via existing toast store; header badge.
+- [x] Loop roles appear in Agents settings for per-role AI SDK endpoint/model.
+- [x] Component and service tests cover panel states, role settings, needs-input,
+        accept/reject/stale flows, retries and workspace isolation.
+- [x] The hidden work-path tool boundary now confines each role to its own loop
+      subtree; a regression test rejects cross-loop draft reads/writes.
+- [ ] Sidebar file context-menu entry remains deferred; the editor header entry
+      is the supported v1 affordance.
+- [ ] Loop defaults settings (round cap, concurrency, missed-run policy,
+      ai-check backend) are not implemented; current scheduler concurrency is 1.
+- [ ] Settings smoke tests and browser interaction tests remain pending.
 
 **Gate:** UI component tests + typecheck/lint; manual smoke.
 
@@ -233,19 +245,23 @@ Baseline gates for every phase: `npm test`, `npm run typecheck`, `npm run lint`.
 
 ## Phase 8 — Docs, hardening, verification
 
-- [ ] Add `docs/configuration/writing-loop.md` (or appropriate docs section)
+- [x] Add `docs/configuration/writing-loop.md` (or appropriate docs section)
       covering: what the loop does, `.work/` layout and gitignore, schedule
       behaviour and server-must-be-running caveat, role models, accept/merge
       behaviour, limitations (no web research, no auto canon, ai-check backend
       optional), permissions.
-- [ ] Update `docs/ai-assist.md` or README feature list briefly; link docs.
-- [ ] Verify no Python/uv requirement anywhere; Dockerfile unchanged except
-      normal npm deps.
-- [ ] Verify `.work/` never appears in sidebar, RAG, mentions, search, stats;
-      verify hidden-path guard still rejects other dot paths.
-- [ ] Verify single-instance assumption documented; multi-instance not
-      supported for scheduling.
-- [ ] Run full gates: `npm test`, `npm run typecheck`, `npm run lint`,
+- [x] Update `docs/ai-assist.md` and docs index feature list; link the guide.
+- [x] Add an ADR describing native AI SDK execution, hidden drafts, and explicit
+      accept/merge behavior.
+- [x] Verify no Python/uv runtime requirement was added; Dockerfile unchanged.
+- [x] Prevent duplicate active loops for the same document, with regression
+      tests for distinct artifact paths and concurrent same-artifact requests.
+- [x] Verify `.work/` is excluded by hidden-path guards, RAG discovery, mention
+      discovery and loop workspace tools; add a `.work/` RAG regression fixture.
+- [x] Document the single-instance scheduling assumption and its limitations.
+- [x] Preserve future one-shot schedules through due checks; overdue runs are
+      reconciled separately at startup and by the scheduled polling path.
+- [x] Run full gates: `npm test`, `npm run typecheck`, `npm run lint`,
       `npm run build`.
 - [ ] Manual end-to-end smoke in a temporary/sample workspace:
   - [ ] schedule a loop for a future time (1–2 min), verify firing;

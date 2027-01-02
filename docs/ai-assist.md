@@ -2,6 +2,9 @@
 
 The AI Assist panel is your main interface for writing with AI. You can toggle between **Edit** and **Chat** modes at any time during a session.
 
+For a background draft-and-review cycle that keeps the manuscript unchanged
+until you accept the result, see [Writing Loop](./configuration/writing-loop.md).
+
 ## Clarifying questions
 
 User-facing agents may ask a concise clarifying question when an unresolved decision would materially change the result. They should not ask about details already present in the request or context, and should use reasonable defaults for minor preferences. Write mode supports bounded questionnaire turns with session validation, expiration, single-use clarification IDs, and cancellation cleanup.
