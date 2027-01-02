@@ -31,6 +31,44 @@ describe('loopTools', () => {
     expect(result.text).toContain('link')
   })
 
+  it('read_workspace_file handles missing files and suggestions', async () => {
+    const tools = loopTools(deps())
+    const res = await tools.read_workspace_file.execute?.({ path: 'chapters/ch01' }, {} as never)
+    expect(res?.error).toContain('File not found')
+    expect(res?.suggestions).toContain('chapters/ch01.md')
+  })
+
+  it('read_workspace_file handles directories', async () => {
+    const tools = loopTools(deps())
+    const res = await tools.read_workspace_file.execute?.({ path: 'chapters' }, {} as never)
+    expect(res?.error).toContain('Path is a directory')
+  })
+
+  it('read_workspace_file rejects .work/', async () => {
+    const tools = loopTools(deps())
+    await expect(tools.read_workspace_file.execute?.({ path: '.work/some-file' }, {} as never)).rejects.toThrow('Hidden workspace paths')
+  })
+
+  it('find_workspace_files finds files and excludes .work/', async () => {
+    const tools = loopTools(deps())
+    await mkdir(join(dir, '.work'), { recursive: true })
+    await writeFile(join(dir, '.work/secret.txt'), 'secret')
+    const res = await tools.find_workspace_files.execute?.({ pattern: 'ch', limit: 10 }, {} as never)
+    expect(res?.matches).toContain('chapters/ch01.md')
+    expect(res?.matches).not.toContain('.work/secret.txt')
+  })
+
+  it('rg_search searches content and excludes .work/', async () => {
+    const tools = loopTools(deps())
+    await writeFile(join(dir, 'test.txt'), 'this is a secret message')
+    await mkdir(join(dir, '.work'), { recursive: true })
+    await writeFile(join(dir, '.work/secret.txt'), 'this is a hidden message')
+
+    const res = await tools.rg_search.execute?.({ query: 'secret', limit: 10 }, {} as never)
+    expect(res?.results).toContain('test.txt')
+    expect(res?.results).not.toContain('.work/secret.txt')
+  })
+
   it('write_draft writes only under .work and rejects traversal', async () => {
     const tools = loopTools(deps())
     const res = await tools.write_draft.execute?.({ path: 'chapters/ch01.md', content: 'draft body\n' }, {} as never)

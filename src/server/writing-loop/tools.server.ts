@@ -8,6 +8,8 @@ import { tool, type Tool } from 'ai'
 import { z } from 'zod'
 import { dirname, join, resolve } from 'node:path'
 import { mkdir, opendir, readFile, stat, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { cleanRead } from '../../lib/skills/cleanRead'
 import { listComments, addComment, replyComment, setStatus } from '../../lib/skills/marginComments'
 import { extractProseText } from '../../lib/skills/aiCheck'
@@ -60,7 +62,9 @@ export interface LoopTools {
   set_needs_input: Tool
   read_clean: Tool
   read_workspace_file: Tool
+  find_workspace_files: Tool
   search_workspace: Tool
+  rg_search: Tool
   list_comments: Tool
   add_comment: Tool
   reply_comment: Tool
@@ -73,12 +77,32 @@ export interface LoopTools {
 }
 
 export function loopTools(deps: LoopToolDeps): LoopTools {
-  const readWorkspaceRelative = async (relPath: string): Promise<string> => {
+  const readWorkspaceRelative = async (relPath: string): Promise<{ text?: string; error?: string; suggestions?: string[] }> => {
     const abs = resolveWorkspaceFile(deps.workspaceDir, relPath)
     const st = await stat(abs).catch(() => null)
-    if (!st || !st.isFile()) throw new Error(`Not a file: ${relPath}`)
-    if (st.size > MAX_FILE_BYTES) throw new Error(`File too large: ${relPath}`)
-    return readFile(abs, 'utf8')
+
+    if (!st) {
+      const allFiles = await listWorkspaceFiles()
+      const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+      const target = normalize(relPath)
+      const suggestions = allFiles
+        .filter((f) => {
+          const normF = normalize(f)
+          return normF.includes(target) || target.includes(normF)
+        })
+        .slice(0, 5)
+      return { error: `File not found: ${relPath}`, suggestions }
+    }
+
+    if (!st.isFile()) {
+      return { error: `Path is a directory, not a file: ${relPath}` }
+    }
+
+    if (st.size > MAX_FILE_BYTES) {
+      return { error: `File too large: ${relPath}` }
+    }
+
+    return { text: await readFile(abs, 'utf8') }
   }
 
   const writeUnderWork = async (relWithinWork: string, content: string): Promise<string> => {
@@ -92,7 +116,7 @@ export function loopTools(deps: LoopToolDeps): LoopTools {
     return abs
   }
 
-  const listWorkspaceMarkdown = async (): Promise<string[]> => {
+  const listWorkspaceFiles = async (extensions?: RegExp): Promise<string[]> => {
     const out: string[] = []
     const walk = async (dir: string, rel: string) => {
       let entries
@@ -108,7 +132,7 @@ export function loopTools(deps: LoopToolDeps): LoopTools {
         if (e.isDirectory()) {
           if (e.name === '.work' || e.name === 'outputs' || e.name === 'node_modules') continue
           await walk(full, r)
-        } else if (SOURCE_EXTENSIONS.test(e.name)) {
+        } else if (!extensions || extensions.test(e.name)) {
           out.push(r)
         }
       }
@@ -116,6 +140,8 @@ export function loopTools(deps: LoopToolDeps): LoopTools {
     await walk(deps.workspaceDir, '')
     return out
   }
+
+  const execRipgrep = promisify(execFile)
 
   return {
     set_needs_input: tool({
@@ -126,12 +152,29 @@ export function loopTools(deps: LoopToolDeps): LoopTools {
     read_clean: tool({
       description: 'Clean copy of a workspace Markdown file for blind reads (strips inline comments; in prose mode also unwraps relative links).',
       inputSchema: z.object({ path: z.string().describe('Workspace-relative path to read and clean.'), mode: z.enum(['prose', 'focus']).default('prose') }),
-      execute: async ({ path, mode }) => ({ text: cleanRead(await readWorkspaceRelative(path), { mode }) }),
+      execute: async ({ path, mode }) => {
+        const res = await readWorkspaceRelative(path)
+        if (res.error) return { error: res.error, suggestions: res.suggestions }
+        return { text: cleanRead(res.text!, { mode }) }
+      },
     }),
     read_workspace_file: tool({
       description: 'Read a workspace Markdown file verbatim. Cannot read `.work/` or hidden paths.',
       inputSchema: z.object({ path: z.string() }),
-      execute: async ({ path }) => ({ path, text: await readWorkspaceRelative(path) }),
+      execute: async ({ path }) => {
+        const res = await readWorkspaceRelative(path)
+        if (res.error) return { error: res.error, suggestions: res.suggestions }
+        return { path, text: res.text! }
+      },
+    }),
+    find_workspace_files: tool({
+      description: 'Find files in the workspace matching a name or glob pattern. Excludes .work/, outputs/, and node_modules/.',
+      inputSchema: z.object({ pattern: z.string(), limit: z.number().int().min(1).max(200).default(50) }),
+      execute: async ({ pattern, limit }) => {
+        const files = await listWorkspaceFiles()
+        const matches = files.filter((f) => f.toLowerCase().includes(pattern.toLowerCase())).slice(0, limit)
+        return { matches }
+      },
     }),
     search_workspace: tool({
       description: 'Literal (case-insensitive) or regex search across workspace Markdown text; never searches `.work/`. Returns limited matches with source paths and context snippets.',
@@ -144,7 +187,7 @@ export function loopTools(deps: LoopToolDeps): LoopTools {
           return { matches: [], error: 'Invalid regular expression' }
         }
         const matches: Array<{ path: string; snippet: string }> = []
-        for (const file of await listWorkspaceMarkdown()) {
+        for (const file of await listWorkspaceFiles(SOURCE_EXTENSIONS)) {
           if (matches.length >= limit) break
           const text = await readFile(join(deps.workspaceDir, file), 'utf8').catch(() => '')
           const idx = text.search(needle)
@@ -155,6 +198,28 @@ export function loopTools(deps: LoopToolDeps): LoopTools {
           }
         }
         return { matches }
+      },
+    }),
+    rg_search: tool({
+      description: 'Fast content search using ripgrep. Excludes .work/, outputs/, and node_modules/. Use for large-scale continuity checks.',
+      inputSchema: z.object({ query: z.string(), isRegex: z.boolean().optional(), limit: z.number().int().min(1).max(100).default(20) }),
+      execute: async ({ query, isRegex, limit }) => {
+        const args = ['--no-config', '--line-number', '--no-heading', '-m', `${limit}`, '--glob', '!.work/**', '--glob', '!outputs/**', '--glob', '!node_modules/**']
+        if (!isRegex) args.push('-F')
+        args.push(query)
+        args.push('.')
+
+        try {
+          const { stdout } = await execRipgrep('rg', args, { timeout: 5000, cwd: deps.workspaceDir })
+          if (stdout.length > 65536) {
+            return { results: stdout.slice(0, 65536), truncated: true, message: 'Output capped at 64KB' }
+          }
+          return { results: stdout }
+        } catch (e: any) {
+          console.error('rg_search error:', e)
+          if (e.code === 'ENOENT') return { error: 'ripgrep not installed', fallback: 'search_workspace' }
+          return { error: e.message || 'Ripgrep search failed' }
+        }
       },
     }),
     list_comments: tool({
@@ -168,7 +233,7 @@ export function loopTools(deps: LoopToolDeps): LoopTools {
     }),
     add_comment: tool({
       description: 'Add a margin comment anchored to a quote in the source document.',
-      inputSchema: z.object({ body: z.string(), quote: z.string().optional(), occurrence: z.number().int().positive().optional(), tags: z.array(z.string()).optional(), author: z.string().optional() }),
+      inputSchema: z.object({ body: z.string(), quote: z.string().optional(), occurrence: z.number().int().positive().optional(), tags: z.array(z.string).optional(), author: z.string().optional() }),
       execute: async (args) => {
         const path = await addComment({ chapterPath: join(deps.workspaceDir, deps.sourceRelPath), body: args.body, quote: args.quote, occurrence: args.occurrence, tags: args.tags, author: args.author })
         return { path }
