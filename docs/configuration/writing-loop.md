@@ -55,7 +55,10 @@ Failed, missed, and cancelled runs can be retried from their detail view.
 The scheduler is designed for a single Margin server process. Multiple server
 instances sharing the same database/workspace are not supported: cron timers and
 in-memory concurrency limits are process-local, even though database claims are
-conditional. Use one active server instance for scheduled Writing Loops.
+conditional. Use one active server instance for scheduled Writing Loops. The
+live Activity stream uses the same process-local notification emitter, so a
+second instance would not deliver push events and would only see new activity
+through the 5 s safety poll.
 
 The current scheduler enforces a single claimed scheduled run at a time per
 service workspace. Additional due work stays scheduled until a later check. One
