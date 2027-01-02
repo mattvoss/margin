@@ -135,7 +135,7 @@ export function RunLoopDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[min(90vh,760px)] max-w-xl overflow-y-auto">
+      <DialogContent className="max-h-[min(90vh,760px)] max-w-2xl sm:max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Run writing loop</DialogTitle>
           <DialogDescription>Margin will draft and independently review a separate copy. Your document stays unchanged until you accept it.</DialogDescription>
