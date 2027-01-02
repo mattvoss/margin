@@ -35,6 +35,7 @@ import { Route as ResumeRoute } from '../../routes/api.loops.$id.resume'
 import { Route as AcceptRoute } from '../../routes/api.loops.$id.accept'
 import { Route as ConfirmAcceptRoute } from '../../routes/api.loops.$id.accept.confirm'
 import { Route as RejectRoute } from '../../routes/api.loops.$id.reject'
+import { notifyLoop, listenerCount } from '../../server/writing-loop/loop-events.server'
 
 type Handler = (context: never) => Promise<Response>
 
@@ -107,7 +108,8 @@ describe('Writing Loop routes', () => {
   })
 
   it('serves an SSE response and tails events after the requested sequence', async () => {
-    mocks.service.events.mockResolvedValueOnce([{ seq: 7, type: 'status', at: 'now', payload: { status: 'ready' } }])
+    mocks.service.events.mockResolvedValueOnce([{ seq: 7, type: 'status', at: 'now', payload: { status: 'running' } }])
+    mocks.service.get.mockResolvedValue({ id: 'loop-a', status: 'running', updatedAt: 'now', finishedAt: null } as never)
     const response = await handlers(EventsRoute).GET(context(request('loops/loop-a/events?after=6'), { id: 'loop-a' }))
     expect(response.headers.get('content-type')).toContain('text/event-stream')
     const reader = response.body?.getReader()
@@ -115,6 +117,67 @@ describe('Writing Loop routes', () => {
     expect(new TextDecoder().decode(chunk?.value)).toContain('"seq":7')
     await reader?.cancel()
     expect(mocks.service.events).toHaveBeenCalledWith('loop-a', 6)
+  })
+
+  it('ends the stream when an event brings the job to a terminal status', async () => {
+    mocks.service.events.mockResolvedValueOnce([{ seq: 8, type: 'handback', at: 'now', payload: {} }])
+    mocks.service.get.mockResolvedValue({ id: 'loop-a', status: 'ready', updatedAt: 'now', finishedAt: 'now' } as never)
+    const response = await handlers(EventsRoute).GET(context(request('loops/loop-a/events?after=0'), { id: 'loop-a' }))
+    const reader = response.body?.getReader()
+    const chunks: string[] = []
+    for (;;) {
+      const { done, value } = await reader!.read()
+      if (done) break
+      chunks.push(new TextDecoder().decode(value))
+    }
+    const body = chunks.join('')
+    expect(body).toContain('"seq":8')
+    expect(body).toContain('event: end')
+    expect(mocks.service.events).toHaveBeenCalledWith('loop-a', 0)
+  })
+
+  it('ends the stream when a needs_input job is encountered', async () => {
+    mocks.service.events.mockResolvedValueOnce([{ seq: 1, type: 'needs_input', at: 'now', payload: {} }])
+    mocks.service.get.mockResolvedValue({ id: 'loop-a', status: 'needs_input', updatedAt: 'now', finishedAt: null } as never)
+    const response = await handlers(EventsRoute).GET(context(request('loops/loop-a/events?after=0'), { id: 'loop-a' }))
+    const reader = response.body?.getReader()
+    const chunks: string[] = []
+    for (;;) {
+      const { done, value } = await reader!.read()
+      if (done) break
+      chunks.push(new TextDecoder().decode(value))
+    }
+    expect(chunks.join('')).toContain('event: end')
+  })
+
+  it('ends immediately when a terminal job has no new events', async () => {
+    mocks.service.events.mockResolvedValueOnce([])
+    mocks.service.get.mockResolvedValue({ id: 'loop-a', status: 'failed', updatedAt: 'now', finishedAt: 'now' } as never)
+    const response = await handlers(EventsRoute).GET(context(request('loops/loop-a/events?after=0'), { id: 'loop-a' }))
+    const reader = response.body?.getReader()
+    const chunks: string[] = []
+    for (;;) {
+      const { done, value } = await reader!.read()
+      if (done) break
+      chunks.push(new TextDecoder().decode(value))
+    }
+    expect(chunks.join('')).toContain('event: end')
+  })
+
+  it('sends a loop_error event and closes when the store throws', async () => {
+    mocks.service.events.mockRejectedValueOnce(new Error('Do not know how to serialize a BigInt'))
+    const response = await handlers(EventsRoute).GET(context(request('loops/loop-a/events?after=0'), { id: 'loop-a' }))
+    const reader = response.body?.getReader()
+    const chunks: string[] = []
+    for (;;) {
+      const { done, value } = await reader!.read()
+      if (done) break
+      chunks.push(new TextDecoder().decode(value))
+    }
+    const body = chunks.join('')
+    expect(body).toContain('event: loop_error')
+    expect(body).toContain('Do not know how to serialize a BigInt')
+    expect(body).not.toContain('event: error')
   })
 
   it('forwards cancel, resume, accept, and reject requests', async () => {
@@ -159,5 +222,54 @@ describe('Writing Loop routes', () => {
     mocks.service.draft.mockResolvedValue(null)
     const response = await handlers(DraftRoute).GET(context(request('loops/missing/draft'), { id: 'missing' }))
     expect(response.status).toBe(404)
+  })
+
+  it('delivers events pushed via notifyLoop without waiting for the safety poll', async () => {
+    // Start with no backlog; the stream stays open (job is running).
+    mocks.service.events.mockResolvedValue([])
+    mocks.service.get.mockResolvedValue({ id: 'loop-push', status: 'running', updatedAt: 'now', finishedAt: null } as never)
+    const response = await handlers(EventsRoute).GET(context(request('loops/loop-push/events?after=0'), { id: 'loop-push' }))
+    const reader = response.body?.getReader()
+
+    // Notify the stream; the route should poll and find the backlog.
+    mocks.service.events.mockResolvedValueOnce([{ seq: 9, type: 'chunk', at: 'now', payload: { text: 'pushed' } }])
+    notifyLoop('loop-push')
+
+    // Read the delivered chunk (give the microtask queue a turn).
+    const chunk = await reader!.read()
+    const body = new TextDecoder().decode(chunk.value ?? new Uint8Array())
+    expect(body).toContain('"seq":9')
+    expect(body).toContain('pushed')
+    await reader?.cancel()
+  })
+
+  it('unsubscribes after the stream ends', async () => {
+    mocks.service.events.mockResolvedValue([])
+    mocks.service.get.mockResolvedValue({ id: 'loop-end', status: 'ready', updatedAt: 'now', finishedAt: 'now' } as never)
+    expect(listenerCount('loop-end')).toBe(0)
+    const response = await handlers(EventsRoute).GET(context(request('loops/loop-end/events?after=0'), { id: 'loop-end' }))
+    const reader = response.body?.getReader()
+    const chunks: string[] = []
+    for (;;) {
+      const { done, value } = await reader!.read()
+      if (done) break
+      chunks.push(new TextDecoder().decode(value))
+    }
+    expect(chunks.join('')).toContain('event: end')
+    expect(listenerCount('loop-end')).toBe(0)
+  })
+
+  it('coalesces a burst of notifications into a single poll', async () => {
+    mocks.service.events.mockResolvedValue([])
+    mocks.service.get.mockResolvedValue({ id: 'loop-burst', status: 'running', updatedAt: 'now', finishedAt: null } as never)
+    const response = await handlers(EventsRoute).GET(context(request('loops/loop-burst/events?after=0'), { id: 'loop-burst' }))
+    const reader = response.body?.getReader()
+
+    // Fire 20 notifications before the first poll completes.
+    for (let i = 0; i < 20; i++) notifyLoop('loop-burst')
+
+    // events should be called at most twice (initial + one coalesced follow-up).
+    await reader?.cancel()
+    expect(mocks.service.events).toHaveBeenCalledTimes(1)
   })
 })

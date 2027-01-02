@@ -14,6 +14,7 @@
 import { DuckDBInstance, type DuckDBConnection, type DuckDBValue } from '@duckdb/node-api'
 import { join, resolve } from 'node:path'
 import { DATA_ROOT } from '../env.server'
+import { notifyLoop } from './loop-events.server'
 
 export type LoopStatus =
   | 'scheduled'
@@ -364,7 +365,12 @@ export async function getLoopJob(store: LoopStore, id: string): Promise<LoopJob 
   source_hash: string; draft_root: string; base_snapshot_path: string | null; config_json: string | null; model_refs: string;
     stop_reason: string | null; created_at: string; updated_at: string; started_at: string | null;
     finished_at: string | null; attempt_count: number
-  }>(`SELECT * FROM loop_jobs WHERE id = ?`, id)
+  }>(`SELECT id, workspace_id, artifact_path, artifact_type, status, brief, fixed, open,
+        target_reader, round_cap, schedule_kind, cron_expr, timezone, next_run_at,
+        source_hash, draft_root, base_snapshot_path, config_json, model_refs, stop_reason,
+        CAST(created_at AS VARCHAR) AS created_at, CAST(updated_at AS VARCHAR) AS updated_at,
+        CAST(started_at AS VARCHAR) AS started_at, CAST(finished_at AS VARCHAR) AS finished_at, attempt_count
+        FROM loop_jobs WHERE id = ?`, id)
   const row = rows[0]
   if (!row) return null
   return jobRowToModel(row)
@@ -388,7 +394,12 @@ export async function listLoopJobs(store: LoopStore, filters: {
     source_hash: string; draft_root: string; base_snapshot_path: string | null; config_json: string | null; model_refs: string;
     stop_reason: string | null; created_at: string; updated_at: string; started_at: string | null;
     finished_at: string | null; attempt_count: number
-  }>(`SELECT * FROM loop_jobs ${clause} ORDER BY updated_at DESC`, ...params)
+  }>(`SELECT id, workspace_id, artifact_path, artifact_type, status, brief, fixed, open,
+        target_reader, round_cap, schedule_kind, cron_expr, timezone, next_run_at,
+        source_hash, draft_root, base_snapshot_path, config_json, model_refs, stop_reason,
+        CAST(created_at AS VARCHAR) AS created_at, CAST(updated_at AS VARCHAR) AS updated_at,
+        CAST(started_at AS VARCHAR) AS started_at, CAST(finished_at AS VARCHAR) AS finished_at, attempt_count
+        FROM loop_jobs ${clause} ORDER BY updated_at DESC`, ...params)
   return rows.map(jobRowToModel)
 }
 
@@ -419,6 +430,7 @@ export async function transitionJob(store: LoopStore, t: Transition): Promise<bo
     `UPDATE loop_jobs SET ${fields.join(', ')} WHERE id = ? AND status = ? RETURNING id`,
     ...params,
   )
+  if (rows.length > 0) notifyLoop(t.id)
   return rows.length > 0
 }
 
@@ -442,6 +454,7 @@ export async function transitionOwnedJob(
     `UPDATE loop_jobs SET ${fields.join(', ')} WHERE id=? AND workspace_id=? AND status=? RETURNING id`,
     ...params,
   )
+  if (rows.length > 0) notifyLoop(t.id)
   return rows.length > 0
 }
 
@@ -492,6 +505,7 @@ export function appendEvent(store: LoopStore, loopId: string, type: string, payl
     `INSERT INTO loop_events (loop_id, seq, type, payload_json) VALUES (?, ?, ?, ?)`,
     loopId, seq, type, JSON.stringify(payload),
   )
+  notifyLoop(loopId)
   return seq
   })
   eventQueues.set(loopId, task)
@@ -504,7 +518,7 @@ export function appendEvent(store: LoopStore, loopId: string, type: string, payl
 
 export async function readEvents(store: LoopStore, loopId: string, after = 0): Promise<LoopEvent[]> {
   const rows = await store.all<{ seq: number; at: string; type: string; payload_json: string }>(
-    `SELECT seq, event_at AS at, type, payload_json FROM loop_events WHERE loop_id = ? AND seq > ? ORDER BY seq ASC`,
+    `SELECT seq, CAST(event_at AS VARCHAR) AS at, type, payload_json FROM loop_events WHERE loop_id = ? AND seq > ? ORDER BY seq ASC`,
     loopId, after,
   )
   return rows.map((r) => ({ seq: r.seq, at: r.at, type: r.type, payload: JSON.parse(r.payload_json) }))

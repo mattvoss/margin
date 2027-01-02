@@ -17,6 +17,7 @@ import {
   recordFinding,
   type LoopJobInput,
 } from './loop-store.server'
+import { subscribeLoop } from './loop-events.server'
 
 let dir: string
 let dbPath: string
@@ -121,6 +122,58 @@ describe('loop-store', () => {
       const events = await readEvents(store, 'loop-1', 0)
       expect(events.map((e) => e.type)).toEqual(['spawn_started', 'chunk'])
       expect(events[0].payload.role).toBe('writer')
+      // Regression: event_at is a DuckDB TIMESTAMP which serializes as a BigInt
+      // inside a DuckDBTimestampValue object. The route JSON.stringify's each
+      // event; ensure `at` is a plain string that survives serialization.
+      expect(typeof events[0].at).toBe('string')
+      expect(events[0].at).not.toBe('[object Object]')
+      expect(() => JSON.stringify(events)).not.toThrow()
+    })
+  })
+
+  it('notifies subscribers after appendEvent commits', async () => {
+    const received: string[] = []
+    const unsub = subscribeLoop('loop-1', (loopId) => received.push(loopId))
+    try {
+      await withLoopStore(dbPath, async (store) => {
+        await createLoopJob(store, baseJob)
+        await appendEvent(store, 'loop-1', 'spawn_started', { role: 'writer' })
+      })
+      expect(received).toContain('loop-1')
+    } finally {
+      unsub()
+    }
+  })
+
+  it('does not notify subscribers when appendEvent fails', async () => {
+    const received: string[] = []
+    const unsub = subscribeLoop('loop-1', (loopId) => received.push(loopId))
+    try {
+      await withLoopStore(dbPath, async (store) => {
+        // A store that crashes on run to simulate a failed insert.
+        const broken: typeof store = { ...store, run: () => Promise.reject(new Error('insert failed')) }
+        await expect(appendEvent(broken, 'loop-1', 'spawn_started', {})).rejects.toThrow()
+      })
+      expect(received).toEqual([])
+    } finally {
+      unsub()
+    }
+  })
+
+  it('serializes job timestamp columns as plain strings', async () => {
+    await withLoopStore(dbPath, async (store) => {
+      await createLoopJob(store, { ...baseJob, nextRunAt: new Date().toISOString() })
+      await transitionJob(store, { id: 'loop-1', from: 'queued', to: 'running', set: { started_at: new Date().toISOString() } })
+      await transitionJob(store, { id: 'loop-1', from: 'running', to: 'ready', set: { finished_at: new Date().toISOString(), stop_reason: 'round_cap' } })
+      const job = await getLoopJob(store, 'loop-1')
+      expect(job).not.toBeNull()
+      // Regression: String(DuckDBTimestampValue) was "[object Object]" and broke
+      // JSON.stringify when the job was returned to the client.
+      for (const field of ['createdAt', 'updatedAt', 'startedAt', 'finishedAt']) {
+        expect(typeof job![field as keyof typeof job]).toBe('string')
+        expect(String(job![field as keyof typeof job])).not.toBe('[object Object]')
+      }
+      expect(() => JSON.stringify(job)).not.toThrow()
     })
   })
 

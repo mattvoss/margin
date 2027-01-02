@@ -94,4 +94,17 @@ describe('loopTools', () => {
     expect(() => resolveWorkPath(deps(), 'drafts', '../../../etc/evil')).toThrow()
     expect(draftPathFor(deps(), 'ch01.md')).toMatch(/\.work\/drafts\/abc\/ch01\.md$/)
   })
+
+  it('every tool has a JSON Schema-convertible inputSchema', () => {
+    const tools = loopTools(deps())
+    for (const [name, tool] of Object.entries(tools)) {
+      expect(tool, `tool "${name}" should be defined`).toBeDefined()
+      const schema = (tool as { inputSchema?: unknown }).inputSchema
+      expect(schema, `tool "${name}" should have an inputSchema`).toBeDefined()
+      // Regression: z.array(z.string) (a Zod class reference instead of a
+      // typed array) throws "Cannot read properties of undefined (reading 'def')"
+      // when the AI SDK converts the schema for JSON Schema generation.
+      expect(() => (schema as { toJSONSchema: () => unknown }).toJSONSchema()).not.toThrow()
+    }
+  })
 })

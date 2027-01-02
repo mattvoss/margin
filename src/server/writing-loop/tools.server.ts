@@ -215,10 +215,11 @@ export function loopTools(deps: LoopToolDeps): LoopTools {
             return { results: stdout.slice(0, 65536), truncated: true, message: 'Output capped at 64KB' }
           }
           return { results: stdout }
-        } catch (e: any) {
+        } catch (e: unknown) {
           console.error('rg_search error:', e)
-          if (e.code === 'ENOENT') return { error: 'ripgrep not installed', fallback: 'search_workspace' }
-          return { error: e.message || 'Ripgrep search failed' }
+          const code = e instanceof Error && 'code' in e ? (e as { code: string }).code : undefined
+          if (code === 'ENOENT') return { error: 'ripgrep not installed', fallback: 'search_workspace' }
+          return { error: e instanceof Error ? e.message : String(e) }
         }
       },
     }),
@@ -233,7 +234,7 @@ export function loopTools(deps: LoopToolDeps): LoopTools {
     }),
     add_comment: tool({
       description: 'Add a margin comment anchored to a quote in the source document.',
-      inputSchema: z.object({ body: z.string(), quote: z.string().optional(), occurrence: z.number().int().positive().optional(), tags: z.array(z.string).optional(), author: z.string().optional() }),
+      inputSchema: z.object({ body: z.string(), quote: z.string().optional(), occurrence: z.number().int().positive().optional(), tags: z.array(z.string()).optional(), author: z.string().optional() }),
       execute: async (args) => {
         const path = await addComment({ chapterPath: join(deps.workspaceDir, deps.sourceRelPath), body: args.body, quote: args.quote, occurrence: args.occurrence, tags: args.tags, author: args.author })
         return { path }
