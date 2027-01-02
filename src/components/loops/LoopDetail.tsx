@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, BookOpenText, FileDiff, ListChecks, ScrollText, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { ScrollArea } from '@/components/ui/scroll-area'
+import { Badge } from '@/components/ui/badge'
 import { Separator } from '@/components/ui/separator'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
@@ -22,6 +22,7 @@ import { DiffPane } from './DiffPane'
 import { LoopStatusBadge } from './LoopStatusBadge'
 import type { WritingLoopJob } from './useLoops'
 import { cleanRead as cleanReadMarkdown } from '../../lib/skills/cleanRead'
+import { groupEvents, type LoopEvent } from './groupEvents'
 
 interface LoopDraft {
   content: string
@@ -46,12 +47,6 @@ interface Handback {
   openDefects?: Array<{ quote?: string; defect: string; consequence?: string; options?: string[] }>
   authorDecisions?: Array<{ question: string; options: string[] }>
   needsInput?: { question: string; options?: string[]; blocking?: boolean }
-}
-interface LoopEvent {
-  seq: number
-  at: string
-  type: string
-  payload: Record<string, unknown>
 }
 
 interface StalePreview {
@@ -81,6 +76,7 @@ export function LoopDetail({ job: initialJob, workspace, onBack, onChanged }: { 
   const [loadingDetail, setLoadingDetail] = useState(true)
   const [stalePreview, setStalePreview] = useState<StalePreview | null>(null)
   const [cleanRead, setCleanRead] = useState(false)
+  const logEndRef = useRef<HTMLDivElement | null>(null)
 
   const refreshDetail = useCallback(async () => {
     const targetJobId = initialJob.id
@@ -176,6 +172,18 @@ export function LoopDetail({ job: initialJob, workspace, onBack, onChanged }: { 
 
     return () => window.clearInterval(timer)
   }, [])
+
+  useEffect(() => {
+    if (events.length === 0) return
+    const container = logEndRef.current?.parentElement
+    if (!container) return
+    // Only auto-scroll when already at (or near) the bottom of the list.
+    const { scrollHeight, scrollTop, clientHeight } = container
+    const nearBottom = scrollHeight - scrollTop <= clientHeight + 24
+    if (nearBottom) {
+      logEndRef.current?.scrollIntoView({ block: 'end' })
+    }
+  }, [events])
 
   const act = async (action: string, payload: Record<string, unknown> = {}) => {
     setBusy(true)
@@ -302,8 +310,11 @@ export function LoopDetail({ job: initialJob, workspace, onBack, onChanged }: { 
         <TabsContent value="handback" className="min-h-0 flex-1 overflow-auto p-4">
           <HandbackView handback={handback} jobStatus={job.status} busy={busy} onAccept={() => setTab('draft')} onReject={() => void act('reject')} error={error} />
         </TabsContent>
-        <TabsContent value="log" className="min-h-0 flex-1 p-0">
-          <ScrollArea className="h-full"><div className="space-y-1 p-3">{events.map((event) => <EventRow key={event.seq} event={event} />)}{events.length === 0 && <p className="p-3 text-sm text-muted-foreground">Activity appears as the loop runs.</p>}</div></ScrollArea>
+        <TabsContent value="log" className="min-h-0 flex-1 overflow-auto p-3">
+          <div className="space-y-1" ref={logEndRef}>
+            <GroupedEventView events={events} />
+            {events.length === 0 && <p className="text-sm text-muted-foreground">Activity appears as the loop runs.</p>}
+          </div>
         </TabsContent>
       </Tabs>}
       <AlertDialog open={confirmCancel} onOpenChange={setConfirmCancel}>
@@ -370,9 +381,50 @@ function HandbackView({ handback, jobStatus, busy, onAccept, onReject, error }: 
   </div>
 }
 
+function StatusDot({ status }: { status: 'running' | 'done' | 'error' | undefined }) {
+  if (status === 'error') return <span className="size-1.5 rounded-full bg-destructive" />
+  if (status === 'done') return <span className="size-1.5 rounded-full bg-green-500" />
+  if (status === 'running') return <span className="size-1.5 animate-pulse rounded-full bg-amber-400" />
+  return null
+}
+
+function statusTone(status: string | undefined): 'default' | 'secondary' | 'destructive' | 'outline' {
+  if (status === 'error') return 'destructive'
+  if (status === 'done') return 'default'
+  if (status === 'running') return 'secondary'
+  return 'outline'
+}
+
 function EventRow({ event }: { event: LoopEvent }) {
   const parsedAt = new Date(event.at)
   const timestamp = Number.isNaN(parsedAt.getTime()) ? event.at : parsedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
-  return <div className="grid grid-cols-[5rem_8rem_minmax(0,1fr)] gap-2 rounded px-2 py-1.5 font-mono text-[11px] odd:bg-muted/30"><time className="text-muted-foreground">{timestamp}</time><span className="font-medium">{event.type.replaceAll('_', ' ')}</span><span className="truncate text-muted-foreground">{Object.entries(event.payload).map(([key, value]) => `${key}: ${String(value)}`).join(' · ')}</span></div>
+  const status = event.payload.status as string | undefined
+  const spawnId = event.payload.spawnId as string | undefined
+  const role = event.payload.role as string | undefined
+  return (
+    <div className="grid grid-cols-[5rem_8rem_minmax(0,1fr)] gap-2 rounded px-2 py-1.5 font-mono text-[11px] odd:bg-muted/30">
+      <time className="text-muted-foreground">{timestamp}</time>
+      <span className="font-medium capitalize">{event.type.replaceAll('_', ' ')}</span>
+      <span className="truncate text-muted-foreground">
+        {role && <><Badge variant={statusTone(status)} className="mr-1">{role}</Badge></>}
+        {spawnId && <Badge variant="outline" className="mr-1 text-xs">#{spawnId.slice(0, 6)}</Badge>}
+        {status && <StatusDot status={status as 'running' | 'done' | 'error'} />}
+        {Object.entries(event.payload)
+          .filter(([key]) => !['role', 'spawnId', 'status', 'callId', 'durationMs', 'error', 'argsSummary', 'blind', 'ok', 'reason'].includes(key))
+          .map(([key, value]) => `${key}: ${String(value)}`)
+          .join(' · ')}
+        {event.payload.argsSummary && <span className="ml-1 text-muted-foreground/80">({String(event.payload.argsSummary)})</span>}
+        {event.payload.error && <span className="ml-1 text-destructive">error: {String(event.payload.error)}</span>}
+      </span>
+    </div>
+  )
+}
+
+/** Group events into rows, merging tool_started/tool_finished by callId and
+ * spawn_started/spawn_done by spawnId. The newest event in each group wins.
+ * Standalone events (round_started, status, handback, etc.) pass through. */
+function GroupedEventView({ events }: { events: LoopEvent[] }) {
+  const rows = groupEvents(events)
+  return <>{rows.map((event) => <EventRow key={event.seq} event={event} />)}</>
 }
 
