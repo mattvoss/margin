@@ -22,6 +22,7 @@ import { DiffPane } from './DiffPane'
 import { LoopStatusBadge } from './LoopStatusBadge'
 import type { WritingLoopJob } from './useLoops'
 import { cleanRead as cleanReadMarkdown } from '../../lib/skills/cleanRead'
+import { createLoopEventSource } from './useLoopEventSource'
 import { groupEvents, type LoopEvent } from './groupEvents'
 
 interface LoopDraft {
@@ -64,9 +65,6 @@ export function LoopDetail({ job: initialJob, workspace, onBack, onChanged }: { 
   const activeJobId = useRef(initialJob.id)
   const activeWorkspace = useRef(workspace.linked_workspace_dir)
   const pendingEvents = useRef<LoopEvent[]>([])
-  const reconnectTimer = useRef<number | null>(null)
-  const eventSource = useRef<EventSource | null>(null)
-  const reconnectDelay = useRef(1000)
   const eventJobId = initialJob.id
   const [tab, setTab] = useState('overview')
   const [answer, setAnswer] = useState('')
@@ -115,48 +113,45 @@ export function LoopDetail({ job: initialJob, workspace, onBack, onChanged }: { 
   }, [initialJob.id, workspace.linked_workspace_dir])
 
   useEffect(() => {
-    // Network request synchronizes loop details from the server.
     void Promise.resolve().then(() => refreshDetail()).catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)))
+    return () => {}
   }, [refreshDetail])
 
   useEffect(() => {
-    let disposed = false
     const connectedJobId = eventJobId
     const connectedWorkspace = workspace.linked_workspace_dir
-    const connect = () => {
-      if (disposed) return
-      eventSource.current = new EventSource(`${API_BASE}/api/loops/${encodeURIComponent(connectedJobId)}/events?after=${lastSeq.current}&linked_workspace_dir=${encodeURIComponent(connectedWorkspace ?? '')}`)
-      eventSource.current.onmessage = (message) => {
-        if (disposed) return
-        reconnectDelay.current = 1000
-        try {
-          const event = JSON.parse(message.data) as LoopEvent
-          if (typeof event.seq !== 'number' || typeof event.type !== 'string') return
+
+    const handle = createLoopEventSource(
+      {
+        jobId: connectedJobId,
+        workspaceDir: connectedWorkspace ?? undefined,
+        lastSeq: lastSeq.current,
+        onEvent: (event) => {
+          if (activeJobId.current !== connectedJobId || activeWorkspace.current !== connectedWorkspace) return
           pendingEvents.current.push(event)
           lastSeq.current = Math.max(lastSeq.current, event.seq)
-          if (activeJobId.current === connectedJobId && activeWorkspace.current === connectedWorkspace && ['handback', 'status', 'needs_input', 'finding', 'round_started', 'spawn_done'].includes(event.type)) {
+          if (['handback', 'status', 'needs_input', 'finding', 'round_started', 'spawn_done'].includes(event.type)) {
             void refreshDetail().catch(() => undefined)
           }
-        } catch {
-          // Malformed/unrecognized events are ignored; the next durable seq is retried.
-        }
-      }
-      eventSource.current.onerror = () => {
-        eventSource.current?.close()
-        if (!disposed) {
-          reconnectTimer.current = window.setTimeout(connect, reconnectDelay.current)
-          reconnectDelay.current = Math.min(reconnectDelay.current * 2, 30000)
-        }
-      }
-    }
-
-    connect()
+        },
+        onEnd: () => {
+          // The loop is done or paused. Refresh to show the final detail.
+          void refreshDetail().catch(() => undefined)
+        },
+        onError: (message) => {
+          setError(message)
+        },
+      },
+      (url) => new EventSource(url),
+      window.setTimeout,
+      window.clearTimeout,
+    )
+    handle.connect()
     return () => {
-      disposed = true
-      if (reconnectTimer.current !== null) window.clearTimeout(reconnectTimer.current)
-      eventSource.current?.close()
+      handle.disconnect()
     }
-  }, [eventJobId, refreshDetail, workspace.linked_workspace_dir])
+    // Reconnect when the job changes or the status changes (e.g. after resume).
+  }, [eventJobId, refreshDetail, workspace.linked_workspace_dir, detail?.job.status, initialJob.status])
 
   useEffect(() => {
     const timer = window.setInterval(() => {

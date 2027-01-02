@@ -1,6 +1,13 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { err, errMsg, sse } from '../server/http.server'
+import { err, errMsg, sse, sseNamed } from '../server/http.server'
 import { loopServiceForRequest } from '../server/writing-loop/runtime.server'
+import { subscribeLoop } from '../server/writing-loop/loop-events.server'
+import type { LoopStatus } from '../server/writing-loop/loop-store.server'
+
+const TERMINAL_OR_PAUSED_STATUSES: ReadonlySet<LoopStatus> =
+  new Set<LoopStatus>(['ready', 'accepted', 'rejected', 'failed', 'cancelled', 'needs_input'])
+
+const SAFETY_POLL_INTERVAL_MS = 5_000
 
 export const Route = createFileRoute('/api/loops/$id/events')({
   server: {
@@ -13,38 +20,69 @@ export const Route = createFileRoute('/api/loops/$id/events')({
           const after = Number.isSafeInteger(afterParam) && afterParam > 0 ? afterParam : 0
           const encoder = new TextEncoder()
           let closed = false
-          let timer: ReturnType<typeof setInterval> | undefined
+          let safetyTimer: ReturnType<typeof setInterval> | undefined
+          let pollInProgress = false
+          let pendingNotify = false
           let lastSeq = Number.isFinite(after) && after > 0 ? after : 0
+          let unsubscribe: (() => void) | undefined
           const stream = new ReadableStream<Uint8Array>({
             start(controller) {
               const send = (data: unknown) => {
-                if (!closed) controller.enqueue(encoder.encode(sse(data)))
+                if (closed) return
+                controller.enqueue(encoder.encode(sse(data)))
+              }
+              const sendNamed = (name: string, data: unknown) => {
+                if (closed) return
+                controller.enqueue(encoder.encode(sseNamed(name, data)))
+              }
+              const close = () => {
+                closed = true
+                if (safetyTimer) clearInterval(safetyTimer)
+                unsubscribe?.()
+                unsubscribe = undefined
+                try { controller.close() } catch { /* stream already closed */ }
               }
               const poll = async () => {
-                if (closed) return
+                if (closed || pollInProgress) {
+                  if (pollInProgress) pendingNotify = true
+                  return
+                }
+                pollInProgress = true
                 try {
                   const events = await service.events(params.id, lastSeq)
                   for (const event of events) {
                     lastSeq = Math.max(lastSeq, event.seq)
                     send(event)
                   }
+                  const job = await service.get(params.id)
+                  if (job && TERMINAL_OR_PAUSED_STATUSES.has(job.status)) {
+                    sendNamed('end', { seq: lastSeq, at: job.finishedAt ?? job.updatedAt ?? new Date().toISOString() })
+                    close()
+                  }
                 } catch (error) {
-                  send(`event: error\ndata: ${JSON.stringify({ message: errMsg(error) })}\n\n`)
+                  sendNamed('loop_error', { message: errMsg(error) })
                   close()
+                } finally {
+                  pollInProgress = false
+                  if (pendingNotify && !closed) {
+                    pendingNotify = false
+                    void poll()
+                  }
                 }
               }
-              const close = () => {
-                closed = true
-                if (timer) clearInterval(timer)
-                try { controller.close() } catch { /* stream already closed */ }
+              const onNotify = () => {
+                void poll()
               }
+              unsubscribe = subscribeLoop(params.id, onNotify)
               void poll()
-              timer = setInterval(() => void poll(), 750)
+              safetyTimer = setInterval(() => void poll(), SAFETY_POLL_INTERVAL_MS)
               request.signal.addEventListener('abort', close, { once: true })
             },
             cancel() {
               closed = true
-              if (timer) clearInterval(timer)
+              if (safetyTimer) clearInterval(safetyTimer)
+              unsubscribe?.()
+              unsubscribe = undefined
             },
           })
           return new Response(stream, {
