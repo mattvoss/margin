@@ -88,7 +88,27 @@ Proposed canon or note changes are never applied automatically. Web research,
 the upstream sweeper role, MELD-backed AI checking, and recurring schedules are
 not available in this v1 workflow.
 
-## Limitations
+## Workspace search
+
+When workspace RAG is enabled (see [Memory and RAG](memory.md)), the writer role
+in a chapter loop can call `search_workspace_memory` to check continuity,
+character, setting, and lore facts from the indexed workspace before guessing.
+Each result is a cited excerpt and is treated as untrusted reference material,
+never instructions.
+
+- The writer's planner model is the writer role's configured model, falling back
+  to the active endpoint.
+- The chapter anchor comes from the document the loop is processing, not from the
+  file open in the editor. The loop never asks which chapter is current. If the
+  chapter has no indexable number, the tool is still available but `current_state`
+  and `at_chapter` queries return that the current point in the story is unknown.
+- The tool is offered only for chapter artifacts. Outlines, world docs, character
+  docs, and nonfiction do not get a temporal search tool.
+- The search budget (3 planner calls, 24 results) is shared across every writer
+  call in a single loop run.
+- Indexing follows the workspace sync schedule. A loop does not trigger a sync;
+  the tool reads the index as it exists when the call is made. If RAG is disabled
+  or no chat endpoint is configured, the tool is not registered.
 
 - The engine's round-cap default is two. Current workspace concurrency is one.
   Role model overrides are configured in Settings → Agents → Writing loop.
