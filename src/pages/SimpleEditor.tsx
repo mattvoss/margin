@@ -9,6 +9,7 @@ import { toast } from '../stores/toastStore'
 import { SettingsModal } from '../components/SettingsModal'
 import { WorkspaceIndexDialog } from '../components/settings/WorkspaceIndexTab'
 import { API_BASE, apiFetch } from '../lib/api'
+import { LoopToolbar } from '../components/loops/LoopToolbar'
 
 
 const PANEL_MIN_WIDTH = 260
@@ -265,9 +266,12 @@ export default function SimpleEditor() {
           )}
         </div>
 
+        <div className="flex min-w-0 flex-1 flex-col">
+        <LoopToolbar artifactPath={currentFilePath} />
         {/* Right: Scrolling Editor area */}
         <div ref={editorContainerRef} className="editor-scroll-container flex-1 p-8 overflow-y-auto min-w-0 relative">
           <NovelEditor showInlinePopup={true} />
+        </div>
         </div>
 
         {/* Floating Stats Pill */}

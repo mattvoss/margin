@@ -20,6 +20,7 @@ const MODES: Array<{ id: AgentMode; label: string }> = [
   { id: 'write', label: 'Write' },
   { id: 'edit', label: 'Edit' },
   { id: 'chat', label: 'Chat' },
+  { id: 'loop', label: 'Writing loop' },
 ]
 
 export function AgentsSettings({
@@ -32,24 +33,23 @@ export function AgentsSettings({
   const [mode, setMode] = useState<AgentMode>('write')
   const [open, setOpen] = useState<Record<string, boolean>>({})
 
-  // Agents are mode-agnostic: every mode lists all of them. Each row's enabled
-  // toggle reflects that agent's setting for the current mode, which defaults to
-  // on only for the agents built in as that mode's defaults and off otherwise.
-  const definitions = AGENT_DEFINITIONS
-
   const updateAgent = (agentMode: AgentMode, id: string, patch: Partial<AgentSettings>) => {
     const current = settings.agents ?? defaultAgentSettings()
     const nextMode = { ...(current[agentMode] ?? {}), [id]: { ...agentSettingsFor(settings, agentMode, id), ...patch } }
     updateSettings({ agents: { ...current, [agentMode]: nextMode } })
   }
 
-  const enabledCount = (agentMode: AgentMode) => AGENT_DEFINITIONS
+  const modeDefinitions = (agentMode: AgentMode) => agentMode === 'loop'
+    ? AGENT_DEFINITIONS.filter((definition) => definition.id.startsWith('loop-'))
+    : AGENT_DEFINITIONS.filter((definition) => !definition.id.startsWith('loop-'))
+
+  const enabledCount = (agentMode: AgentMode) => modeDefinitions(agentMode)
     .filter((definition) => agentSettingsFor(settings, agentMode, definition.id).enabled).length
 
   return (
     <div className="flex flex-col gap-6">
       <section>
-        <SectionLabel description="Choose which agents run in each mode and configure their model behavior. Disabled agents are skipped and are never used as fallbacks.">
+        <SectionLabel description="Choose which agents run in each mode and configure their model behavior. Writing-loop roles use AI SDK model endpoints, not CLI harnesses. Configure loop defaults on the Writing loop tab.">
           Agents
         </SectionLabel>
         <Tabs value={mode} onValueChange={(value) => setMode(value as AgentMode)}>
@@ -63,12 +63,13 @@ export function AgentsSettings({
           {MODES.map((item) => (
             <TabsContent key={item.id} value={item.id} className="mt-0">
               <SectionCard>
-                {definitions.map((definition) => {
+              {modeDefinitions(item.id).map((definition) => {
                   const agent = agentSettingsFor(settings, item.id, definition.id)
                   return (
                     <AgentRow
                       key={definition.id}
                       definition={definition}
+                      mode={item.id}
                       settings={agent}
                       open={!!open[`${item.id}:${definition.id}`]}
                       onOpenChange={(next) => setOpen((previous) => ({ ...previous, [`${item.id}:${definition.id}`]: next }))}
@@ -86,8 +87,9 @@ export function AgentsSettings({
   )
 }
 
-function AgentRow({ definition, settings, open, onOpenChange, onChange, appSettings }: {
+function AgentRow({ definition, mode, settings, open, onOpenChange, onChange, appSettings }: {
   definition: (typeof AGENT_DEFINITIONS)[number]
+  mode: AgentMode
   settings: AgentSettings
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -108,15 +110,16 @@ function AgentRow({ definition, settings, open, onOpenChange, onChange, appSetti
           <Toggle checked={settings.enabled} onChange={(enabled) => onChange({ enabled })} label={`Enable ${definition.label}`} />
         </div>
         <CollapsibleContent>
-          <AgentConfiguration definition={definition} settings={settings} appSettings={appSettings} onChange={onChange} />
+          <AgentConfiguration definition={definition} mode={mode} settings={settings} appSettings={appSettings} onChange={onChange} />
         </CollapsibleContent>
       </div>
     </Collapsible>
   )
 }
 
-function AgentConfiguration({ definition, settings, appSettings, onChange }: {
+function AgentConfiguration({ definition, mode, settings, appSettings, onChange }: {
   definition: (typeof AGENT_DEFINITIONS)[number]
+  mode: AgentMode
   settings: AgentSettings
   appSettings: AppSettings
   onChange: (patch: Partial<AgentSettings>) => void
@@ -172,10 +175,10 @@ function AgentConfiguration({ definition, settings, appSettings, onChange }: {
       value: `endpoint:${id}`,
       label: `Endpoint · ${id.replace(/_/g, ' ')} · ${endpoint.model || 'configured model'}`,
     })),
-    ...Object.entries(appSettings.harnesses ?? {}).map(([id, harness]) => ({
+    ...(mode === 'loop' ? [] : Object.entries(appSettings.harnesses ?? {}).map(([id, harness]) => ({
       value: `harness:${id}`,
       label: `Harness · ${id.replace(/_/g, ' ')}${harness.model ? ` · ${harness.model}` : ''}`,
-    })),
+    }))),
   ]
   const modelRef = settings.model_ref || DEFAULT_AGENT_MODEL_REF
 
@@ -197,7 +200,7 @@ function AgentConfiguration({ definition, settings, appSettings, onChange }: {
         </div>
       )}
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-[12px] text-[var(--text-secondary)]">Model or harness<select value={modelRef} onChange={(event) => onChange({ model_ref: event.target.value, model: undefined })} className="mt-1 w-full rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1.5 text-[12px] text-[var(--text)]">{modelOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+        <label className="text-[12px] text-[var(--text-secondary)]">{mode === 'loop' ? 'AI SDK model' : 'Model or harness'}<select value={modelRef} onChange={(event) => onChange({ model_ref: event.target.value, model: undefined })} className="mt-1 w-full rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1.5 text-[12px] text-[var(--text)]">{modelOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
         <label className="text-[12px] text-[var(--text-secondary)]">Temperature <span className="text-[var(--text)]">{settings.temperature.toFixed(2)}</span><input type="range" min="0" max="2" step="0.05" value={settings.temperature} onChange={(event) => onChange({ temperature: Number(event.target.value) })} className="mt-2 w-full" /></label>
         <div className="flex items-center justify-between rounded-[7px] border border-[var(--border-subtle)] px-2 py-2 text-[12px] text-[var(--text-secondary)]"><span>Thinking enabled</span><Toggle checked={settings.thinking_enabled} onChange={(thinking_enabled) => onChange({ thinking_enabled })} label={`Enable thinking for ${definition.label}`} /></div>
         {settings.thinking_enabled && <label className="text-[12px] text-[var(--text-secondary)]">Thinking level<select value={settings.thinking_level} onChange={(event) => onChange({ thinking_level: event.target.value as ThinkingLevel })} className="mt-1 w-full rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1.5 text-[12px] text-[var(--text)]"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>}
