@@ -132,7 +132,7 @@ the existing role-prompt loading tests.
 
 ## Verification results
 
-- `npm test`: 805 passed across 83 files.
+- `npm test`: 807 tests pass across 83 files.
 - `npx tsc --noEmit`: no errors in changed files (pre-existing errors in
   `tools.server.ts` are from unrelated uncommitted work).
 - `npx eslint` on changed files: clean.
@@ -141,11 +141,24 @@ the existing role-prompt loading tests.
 - Targeted: `engine.test.ts` (14 tests) confirms the retry logic and
   `invalid_draft` handback, and that the original draft is preserved on double
   failure.
-- Targeted: `accept.server.test.ts` (8 tests) confirms the merge guard refuses
-  empty and mass-deleting drafts.
+- Targeted: `accept.server.test.ts` (9 tests) confirms the merge guard refuses
+  empty, report-marker-leaking, and mass-deleting drafts.
+- Service test: confirms an invalid draft is still served (for review/reject),
+  the accept attempt throws `draft_invalid`, and reject succeeds.
 - Threshold `MIN_DRAFT_SHARE = 0.5` with a 50-char floor was verified against
   existing test fixtures (e.g. short references like `'hi'` are accepted with
   minimal prose). No adjustment needed at this time.
+
+## Additional: reject path for invalid drafts
+
+- `service.draft()`: wraps `mergeDraftIntoSource` in try/catch; when
+  `assertDraftAcceptable` throws, sets `invalidDraft: true` and returns the raw
+  draft content so the tab renders.
+- `accept.server.ts`: `assertDraftAcceptable` now also rejects drafts
+  containing leftover `"role"`/`"stopCondition"` markers.
+- `DiffPane.tsx`: shows a red warning banner, disables the Accept button, and
+  keeps Reject available when `invalidDraft` is true.
+- `LoopDetail.tsx`: passes `invalidDraft` from the API response to DiffPane.
 
 ---
 
