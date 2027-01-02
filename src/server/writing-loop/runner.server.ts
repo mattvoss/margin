@@ -204,6 +204,9 @@ async function writeHandback(workspaceDir: string, loopId: string, draftText: st
   await mkdir(dir, { recursive: true })
   const handbackValue = JSON.parse(JSON.stringify(handback)) as Record<string, unknown>
   handbackValue.draftPath = `.work/drafts/${loopId}/${handback.artifactPath}`
+  // Persist the final proposed draft text so the Draft tab can still show it for
+  // accepted or rejected jobs after the working draft tree is removed.
+  if (draftText) handbackValue.proposedDraft = draftText
   await writeFile(resolve(dir, 'handback.json'), JSON.stringify(handbackValue, null, 2), 'utf8')
   const md = `# Writing Loop Handback\n\n- **Stop reason:** ${handback.stoppingReason}\n- **Rounds:** ${handback.roundsCompleted}\n- **Draft:** ${handback.draftPath}\n\n## Open defects\n${(handback.openDefects ?? []).map((d) => `- ${d.defect}${d.consequence ? ` → ${d.consequence}` : ''}`).join('\n') || '(none)'}\n`
   await writeFile(resolve(dir, 'handback.md'), md, 'utf8')

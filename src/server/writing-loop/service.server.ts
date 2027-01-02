@@ -212,6 +212,7 @@ export class LoopService {
     stale: boolean
     conflicts: number
     invalidDraft: boolean
+    historical: boolean
   } | null> {
     return withTx(this.dbPath, async (tx) => {
       const job = await this.requireOwnedJob(tx, id)
@@ -221,13 +222,28 @@ export class LoopService {
         readFile(draftPath, 'utf8').catch(() => null),
         readFile(basePath, 'utf8').catch(() => null),
       ])
-      if (content == null || base == null) return null
+      // For accepted or rejected jobs the working draft tree is removed. Fall
+      // back to the proposedDraft text persisted in handback.json so the Draft
+      // tab can still show what was proposed.
+      let historical = false
+      let sourceContent = content
+      if (sourceContent == null) {
+        const handbackRaw = await readFile(resolve(this.deps.workspaceDir, '.work', 'loops', id, 'handback.json'), 'utf8').catch(() => null)
+        let proposedDraft: string | null = null
+        if (handbackRaw) {
+          try { proposedDraft = (JSON.parse(handbackRaw) as { proposedDraft?: string }).proposedDraft ?? null } catch { proposedDraft = null }
+        }
+        if (proposedDraft == null) return null
+        sourceContent = proposedDraft
+        historical = true
+      }
+      if (base == null) return null
       const sourcePath = await this.resolveArtifact(job.artifactPath)
       const currentSource = await readFile(sourcePath, 'utf8')
       let merge: { merged: string[]; conflicts: number; hunks: unknown[] }
       let invalidDraft = false
       try {
-        const result = mergeDraftIntoSource(base, content, currentSource)
+        const result = mergeDraftIntoSource(base, sourceContent, currentSource)
         merge = result
       } catch {
         // The draft fails validation (empty or mass-deleting). Don't block the
@@ -236,15 +252,16 @@ export class LoopService {
         merge = { merged: [], conflicts: 0, hunks: [] }
       }
       return {
-        content,
+        content: sourceContent,
         base,
         currentSource,
         path: `.work/drafts/${id}/${job.artifactPath}`,
         currentSourceHash: contentHash(currentSource),
-        previewContent: invalidDraft ? content : withTrailingNewline(merge.merged.join('\n\n'), currentSource),
+        previewContent: invalidDraft ? sourceContent : withTrailingNewline(merge.merged.join('\n\n'), currentSource),
         stale: contentHash(currentSource) !== job.sourceHash,
         conflicts: merge.conflicts,
         invalidDraft,
+        historical,
       }
     })
   }

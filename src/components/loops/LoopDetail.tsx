@@ -35,6 +35,7 @@ interface LoopDraft {
   stale: boolean
   conflicts: number
   invalidDraft: boolean
+  historical: boolean
 }
 interface LoopDetailPayload {
   job: WritingLoopJob & { stopReason?: string | null }
@@ -288,10 +289,10 @@ export function LoopDetail({ job: initialJob, workspace, onBack, onChanged }: { 
             invalidDraft={draft.invalidDraft}
             cleanReadEnabled={cleanRead}
             onToggleCleanRead={() => setCleanRead((enabled) => !enabled)}
-            readOnly={!canReject}
-            onReject={canReject ? () => void act('reject') : undefined}
-            onAccept={job.status === 'ready' && !stalePreview && !draft.stale ? () => void act('accept') : undefined}
-            onConfirmStale={job.status === 'ready' && (Boolean(stalePreview) || draft.stale) ? () => void act('accept/confirm', { expectedCurrentHash: stalePreview?.currentSourceHash ?? draft.currentSourceHash }) : undefined}
+            readOnly={!canReject || draft.historical}
+            onReject={canReject && !draft.historical ? () => void act('reject') : undefined}
+            onAccept={job.status === 'ready' && !draft.historical && !stalePreview && !draft.stale ? () => void act('accept') : undefined}
+            onConfirmStale={job.status === 'ready' && !draft.historical && (Boolean(stalePreview) || draft.stale) ? () => void act('accept/confirm', { expectedCurrentHash: stalePreview?.currentSourceHash ?? draft.currentSourceHash }) : undefined}
             onPreviewRefresh={async () => {
               const preview = await apiFetch(`${API_BASE}/api/loops/${encodeURIComponent(initialJob.id)}/draft?linked_workspace_dir=${encodeURIComponent(workspace.linked_workspace_dir ?? '')}`)
               if (!preview.ok) return
@@ -300,6 +301,7 @@ export function LoopDetail({ job: initialJob, workspace, onBack, onChanged }: { 
               setStalePreview({ content: current.previewContent, conflicts: current.conflicts, currentSourceHash: current.currentSourceHash, source: current.currentSource })
               setError(null)
             }}
+            historical={draft.historical}
           /> : <div className="p-6 text-sm text-muted-foreground">The loop draft is being prepared or is unavailable.</div>}
         </TabsContent>
         <TabsContent value="handback" className="min-h-0 flex-1 overflow-auto p-4">

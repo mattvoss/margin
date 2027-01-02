@@ -23,4 +23,21 @@ describe('DiffPane', () => {
     expect(staleHtml).toContain('live document changed')
     expect(staleHtml).not.toContain('Accept draft')
   })
+
+  it('shows a historical banner and hides action buttons for a finished job draft', () => {
+    const html = renderToStaticMarkup(
+      <DiffPane
+        original="base"
+        proposed="proposed historical draft"
+        historical
+        onAccept={() => undefined}
+        onReject={() => undefined}
+      />,
+    )
+    expect(html).toContain('Historical draft')
+    expect(html).toContain('working draft was removed')
+    // No accept/reject buttons should be rendered for a historical draft.
+    expect(html).not.toContain('Accept draft')
+    expect(html).not.toContain('Discard draft')
+  })
 })

@@ -60,6 +60,9 @@ export const HandbackSchema = z.object({
   proposedCanonUpdates: z.array(z.object({ path: z.string(), change: z.string() })).optional(),
   proposedNotes: z.array(z.object({ path: z.string(), content: z.string() })).optional(),
   proposedKbMetricUpdates: z.array(z.object({ path: z.string(), change: z.string() })).optional(),
+  /** Final proposed draft text, persisted so it remains viewable after accept or
+   * reject removes the working draft tree. */
+  proposedDraft: z.string().optional(),
 })
 
 export type ReviewReport = z.infer<typeof ReviewReportSchema>

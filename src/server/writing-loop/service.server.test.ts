@@ -468,4 +468,30 @@ describe('LoopService', () => {
     // But reject succeeds.
     await expect(service.reject(job.id)).resolves.toBeUndefined()
   })
+
+  it('shows the proposed draft for an accepted or rejected historical job', async () => {
+    const { job } = await service.create({ artifactPath: 'chapters/01.md', brief: 'revise', schedule: { kind: 'once', at: '2027-01-02T00:00:00Z' } })
+    await service.scheduler().stopAll()
+    const store = await openLoopStore(dbPath)
+    try {
+      await store.run("UPDATE loop_jobs SET status='ready' WHERE id=?", job.id)
+    } finally {
+      await store.close()
+    }
+    // Simulate a finished loop: handback.json carries proposedDraft, and the
+    // working draft tree has been removed (as accept/reject do).
+    const handbackDir = join(workspaceDir, '.work', 'loops', job.id)
+    await mkdir(handbackDir, { recursive: true })
+    await writeFile(join(handbackDir, 'base.md'), '# Chapter\n\nBase.\n')
+    await writeFile(
+      join(handbackDir, 'handback.json'),
+      JSON.stringify({ artifactPath: job.artifactPath, artifactType: 'chapter', draftPath: '', stoppingReason: 'taste_only', roundsCompleted: 1, proposedDraft: '# Chapter\n\nProposed.\n' }),
+    )
+    await writeFile(join(workspaceDir, 'chapters', '01.md'), '# Chapter\n\nBase.\n')
+    // No .work/drafts/<id>/ tree; draft() must fall back to proposedDraft.
+    const content = await service.draft(job.id)
+    expect(content).not.toBeNull()
+    expect(content?.historical).toBe(true)
+    expect(content?.content).toContain('Proposed.')
+  })
 })

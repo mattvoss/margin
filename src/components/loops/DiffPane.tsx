@@ -32,6 +32,9 @@ export interface DiffPaneProps {
   onToggleCleanRead?: () => void
   cleanReadEnabled?: boolean
   onClose?: () => void
+  /** When true, the draft is shown from a finished (accepted/rejected) job whose
+   * working draft tree is gone; the UI is read-only and notes the history. */
+  historical?: boolean
 }
 
 /** Focused, accessible review pane for an unaccepted loop draft. */
@@ -52,6 +55,7 @@ export function DiffPane({
   onToggleCleanRead,
   cleanReadEnabled = false,
   onClose,
+  historical = false,
 }: DiffPaneProps) {
   const [view, setView] = useState('unified')
   const [confirmAction, setConfirmAction] = useState<'accept' | 'reject' | 'stale' | null>(null)
@@ -71,6 +75,12 @@ export function DiffPane({
         {onClose && <Button aria-label="Close draft review" variant="ghost" size="icon-sm" onClick={onClose}><X /></Button>}
       </header>
       <Separator />
+      {historical && (
+        <div className="mx-4 mt-3 rounded-md border border-blue-500/30 bg-blue-500/10 p-3 text-sm" role="status">
+          <strong className="font-medium">Historical draft.</strong>
+          <p className="mt-1 text-xs text-muted-foreground">This loop was accepted or rejected, so the working draft was removed. The proposed text above was captured in the handback and is shown here read-only so you can review what was produced.</p>
+        </div>
+      )}
       {stale && (
         <div className="mx-4 mt-3 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm" role="alert">
           <strong className="font-medium">The live document changed while this loop ran.</strong>
@@ -104,7 +114,7 @@ export function DiffPane({
         </TabsContent>
       </Tabs>
       <Separator />
-      {!readOnly && (
+      {!readOnly && !historical && (
         <footer className="flex flex-wrap items-center justify-between gap-2 bg-muted/30 px-4 py-3">
           <p className="text-xs text-muted-foreground" role="status">
             {conflicts > 0 ? 'Resolve overlapping edits before accepting.' : stale ? 'Confirm the reviewed merge to update the live document.' : 'Review the draft, then accept or reject it.'}
