@@ -3,6 +3,7 @@ import { WritingLoopEngine } from './engine.server'
 import type { EngineDeps } from './engine.server'
 import type { LoopJob, LoopStatus } from './loop-store.server'
 import type { RoleRunResult, ReviewReport } from './schemas'
+import type { ToolEvent } from './types'
 
 function job(overrides: Partial<LoopJob> = {}): LoopJob {
   return {
@@ -295,5 +296,49 @@ describe('WritingLoopEngine', () => {
     await engine.run('loop-1')
     expect(repCall).toBe(2) // retry happened
     expect(drafts.get('chapters/ch01.md')).toContain('repaired chapter')
+  })
+
+  it('emits spawn_started before spawn_done with a matching spawnId', async () => {
+    const { deps, events } = makeDeps()
+    const engine = new WritingLoopEngine(deps)
+    await engine.run('loop-1')
+    const spawned = events.map((e) => e.type).filter((t) => t === 'spawn_started' || t === 'spawn_done')
+    expect(spawned).toContain('spawn_started')
+    expect(spawned).toContain('spawn_done')
+    const startIdx = events.findIndex((e) => e.type === 'spawn_started')
+    const doneIdx = events.findIndex((e) => e.type === 'spawn_done')
+    expect(startIdx).toBeGreaterThanOrEqual(0)
+    expect(doneIdx).toBeGreaterThanOrEqual(0)
+    expect(doneIdx).toBeGreaterThan(startIdx)
+    expect(typeof events[startIdx].spawnId).toBe('string')
+    expect(events[startIdx].spawnId).toBe(events[doneIdx].spawnId)
+    expect(typeof events[doneIdx].durationMs).toBe('number')
+    expect(events[doneIdx].durationMs).toBeGreaterThanOrEqual(0)
+  })
+
+  it('emits tool_started and tool_finished events from a running spawn', async () => {
+    const { deps, events } = makeDeps({
+      executor: {
+        run: vi.fn(async (input: { role: string; onToolEvent?: (e: ToolEvent) => void }): Promise<RoleRunResult> => {
+          const onToolEvent = input.onToolEvent
+          if (onToolEvent) {
+            onToolEvent({ callId: 'tc-1', toolName: 'rg_search', status: 'running', argsSummary: 'rg_search({ query: test })' })
+            onToolEvent({ callId: 'tc-1', toolName: 'rg_search', status: 'done', argsSummary: 'rg_search({ query: test })' })
+          }
+          if (input.role === 'writer') return { role: 'writer', ok: true, draft: 'A complete revised draft of the chapter.\n' }
+          return { role: input.role, ok: true, report: { role: input.role, findings: [], summary: 'ok', stopCondition: 'taste_only' as const } }
+        }),
+      },
+    })
+    const engine = new WritingLoopEngine(deps)
+    await engine.run('loop-1')
+    const toolStarted = events.filter((e) => e.type === 'tool_started')
+    const toolFinished = events.filter((e) => e.type === 'tool_finished')
+    expect(toolStarted.length).toBeGreaterThanOrEqual(1)
+    expect(toolFinished.length).toBeGreaterThanOrEqual(1)
+    expect(toolStarted.every((e) => e.callId === 'tc-1')).toBe(true)
+    expect(toolFinished.every((e) => e.callId === 'tc-1')).toBe(true)
+    expect(toolStarted[0].toolName).toBe('rg_search')
+    expect(toolFinished[0].status).toBe('done')
   })
 })

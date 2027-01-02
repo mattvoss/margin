@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { createRoleExecutor, type LlmFn } from './agents.server'
+import { createRoleExecutor, type LlmFn, argsSummary } from './agents.server'
 import { WritingLoopEngine } from './engine.server'
 import type { EngineDeps } from './engine.server'
 import type { LoopJob } from './loop-store.server'
@@ -271,5 +271,78 @@ describe('agents.server integration', () => {
     expect(result.draft).toContain('console.log("hello");')
     expect(result.draft).not.toContain('"role"')
     expect(result.draft).not.toContain('"stopCondition"')
+  })
+
+  it('emits tool_started then tool_finished with a stable callId via onEvent', async () => {
+    const events: { status: string; callId: string; toolName: string; error?: string }[] = []
+    const executor = createRoleExecutor({
+      llm: async (input) => {
+        input.onEvent?.({ callId: 'call-1', toolName: 'rg_search', status: 'running', argsSummary: argsSummary('rg_search', { query: 'test', pattern: 'x' }) })
+        input.onEvent?.({ callId: 'call-1', toolName: 'rg_search', status: 'done', argsSummary: argsSummary('rg_search', { query: 'test', pattern: 'x' }) })
+        return { text: 'done' }
+      },
+      rolePrompt: async () => 'writer role',
+      toolsForRole: () => ({}),
+      modelRef: () => undefined,
+    })
+    await executor.run({
+      role: 'writer',
+      artifactType: 'chapter',
+      brief: { fixed: '', open: '', targetReader: '' },
+      draftText: 'draft',
+      blind: false,
+      onToolEvent: (event) => {
+        events.push({ status: event.status, callId: event.callId, toolName: event.toolName, error: event.error })
+      },
+    })
+    expect(events.map((e) => `${e.status}:${e.callId}:${e.toolName}`))
+      .toEqual(['running:call-1:rg_search', 'done:call-1:rg_search'])
+  })
+
+  it('emits tool_finished with status error when the tool fails', async () => {
+    const events: { status: string; error?: string }[] = []
+    const executor = createRoleExecutor({
+      llm: async (input) => {
+        input.onEvent?.({ callId: 'call-2', toolName: 'read_workspace_file', status: 'running', argsSummary: argsSummary('read_workspace_file', { path: 'chapters/x.md' }) })
+        input.onEvent?.({ callId: 'call-2', toolName: 'read_workspace_file', status: 'error', error: 'not found', argsSummary: argsSummary('read_workspace_file', { path: 'chapters/x.md' }) })
+        return { text: '' }
+      },
+      rolePrompt: async () => 'writer role',
+      toolsForRole: () => ({}),
+      modelRef: () => undefined,
+    })
+    await executor.run({
+      role: 'writer',
+      artifactType: 'chapter',
+      brief: { fixed: '', open: '', targetReader: '' },
+      draftText: 'draft',
+      blind: false,
+      onToolEvent: (event) => { events.push({ status: event.status, error: event.error }) },
+    })
+    expect(events).toEqual([{ status: 'running' }, { status: 'error', error: 'not found' }])
+  })
+})
+
+describe('argsSummary', () => {
+  it('includes values for known keys and truncates long values', () => {
+    expect(argsSummary('rg_search', { query: 'a very long search string that exceeds the limit easily okay', pattern: 'p' }))
+      .toContain('query: a very long search string that exceeds the ')
+  })
+
+  it('omits values for unknown keys, keeping only the key name', () => {
+    const summary = argsSummary('write_file', { path: 'out.md', content: 'this is large document text that should not appear' })
+    expect(summary).toContain('path: out.md')
+    expect(summary).not.toContain('this is large document')
+    expect(summary).toContain('content')
+    expect(summary).not.toContain('content: this is large')
+  })
+
+  it('caps the total summary at 160 characters', () => {
+    const summary = argsSummary('tool', { a: 'x'.repeat(200), b: 'y'.repeat(200), c: 'z'.repeat(200), d: 'w'.repeat(200), e: 'v'.repeat(200) })
+    expect(summary.length).toBeLessThanOrEqual(161) // 160 + ellipsis
+  })
+
+  it('returns just the tool name when input is undefined', () => {
+    expect(argsSummary('rg_search', undefined)).toBe('rg_search()')
   })
 })
