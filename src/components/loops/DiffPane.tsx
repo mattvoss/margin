@@ -24,6 +24,7 @@ export interface DiffPaneProps {
   stale?: boolean
   conflicts?: number
   error?: string | null
+  invalidDraft?: boolean
   onAccept?: () => void | Promise<void>
   onReject?: () => void | Promise<void>
   onConfirmStale?: () => void | Promise<void>
@@ -43,6 +44,7 @@ export function DiffPane({
   stale = false,
   conflicts = 0,
   error,
+  invalidDraft = false,
   onAccept,
   onReject,
   onConfirmStale,
@@ -77,6 +79,12 @@ export function DiffPane({
         </div>
       )}
       {error && <p className="mx-4 mt-3 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" role="alert">{error}</p>}
+      {invalidDraft && (
+        <div className="mx-4 mt-3 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-sm" role="alert">
+          <strong className="font-medium">This draft is not valid for accepting.</strong>
+          <p className="mt-1 text-xs text-muted-foreground">The draft is empty or deletes most of your source text. Review the raw content below, then reject this loop or rerun it.</p>
+        </div>
+      )}
       <Tabs value={view} onValueChange={(value) => { if (value) setView(value) }} className="min-h-0 flex-1 gap-0">
         <div className="flex items-center justify-between border-b border-border px-4 py-2">
           <TabsList variant="line" aria-label="Diff display mode">
@@ -106,7 +114,7 @@ export function DiffPane({
             {stale && onConfirmStale ? (
               <Button onClick={() => setConfirmAction('stale')} disabled={isLoading || conflicts > 0}><Check className="mr-1 size-4" /> Confirm merge</Button>
             ) : (
-              onAccept && <Button onClick={() => setConfirmAction('accept')} disabled={isLoading || conflicts > 0}><Check className="mr-1 size-4" /> Accept draft</Button>
+              onAccept && <Button onClick={() => setConfirmAction('accept')} disabled={isLoading || conflicts > 0 || invalidDraft}><Check className="mr-1 size-4" /> Accept draft</Button>
             )}
           </div>
         </footer>

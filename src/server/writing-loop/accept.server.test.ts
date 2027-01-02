@@ -24,6 +24,10 @@ describe('assertDraftAcceptable', () => {
     expect(() => assertDraftAcceptable(BASE, 'tiny')).toThrow(/draft_invalid/)
   })
 
+  it('rejects a draft with leftover report JSON markers', () => {
+    expect(() => assertDraftAcceptable(BASE, '```json\n{"role":"writer","stopCondition":"proceed"}\n```')).toThrow(/draft_invalid.*report JSON/)
+  })
+
   it('accepts a normal draft that preserves most content', () => {
     expect(() => assertDraftAcceptable(BASE, AI)).not.toThrow()
   })

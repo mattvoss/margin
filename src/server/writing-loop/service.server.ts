@@ -212,6 +212,7 @@ export class LoopService {
     previewContent: string
     stale: boolean
     conflicts: number
+    invalidDraft: boolean
   } | null> {
     return withLoopStoreSession(this.dbPath, async (store) => {
       const job = await this.requireOwnedJob(store, id)
@@ -224,16 +225,27 @@ export class LoopService {
       if (content == null || base == null) return null
       const sourcePath = await this.resolveArtifact(job.artifactPath)
       const currentSource = await readFile(sourcePath, 'utf8')
-      const merge = mergeDraftIntoSource(base, content, currentSource)
+      let merge: { merged: string[]; conflicts: number; hunks: unknown[] }
+      let invalidDraft = false
+      try {
+        const result = mergeDraftIntoSource(base, content, currentSource)
+        merge = result
+      } catch {
+        // The draft fails validation (empty or mass-deleting). Don't block the
+        // draft tab — return the raw content so the author can review and reject.
+        invalidDraft = true
+        merge = { merged: [], conflicts: 0, hunks: [] }
+      }
       return {
         content,
         base,
         currentSource,
         path: `.work/drafts/${id}/${job.artifactPath}`,
         currentSourceHash: contentHash(currentSource),
-        previewContent: applyAccept(merge, false),
+        previewContent: invalidDraft ? content : withTrailingNewline(merge.merged.join('\n\n'), currentSource),
         stale: contentHash(currentSource) !== job.sourceHash,
         conflicts: merge.conflicts,
+        invalidDraft,
       }
     })
   }

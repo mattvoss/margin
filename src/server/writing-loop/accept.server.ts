@@ -32,6 +32,13 @@ export function assertDraftAcceptable(baseContent: string, draftContent: string)
     throw new Error('draft_invalid: the draft is empty')
   }
 
+  // Reject leftover report JSON markers that should have been stripped from
+  // the writer's output. This catches malformed drafts where the report leaked
+  // into the draft file.
+  if (trimmed.includes('"role"') && trimmed.includes('"stopCondition"')) {
+    throw new Error('draft_invalid: the draft contains report JSON markers')
+  }
+
   const baseTrimmed = baseContent.trim()
   if (baseTrimmed.length > 0) {
     const minLen = Math.min(

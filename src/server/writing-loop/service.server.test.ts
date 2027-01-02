@@ -333,4 +333,26 @@ describe('LoopService', () => {
     await service.reject(second.job.id)
     expect(await service.draft(second.job.id)).toBeNull()
   })
+
+  it('serves an invalid draft so the author can reject it', async () => {
+    const { job } = await service.create({ artifactPath: 'chapters/01.md', brief: 'revise', schedule: { kind: 'once', at: '2027-01-02T00:00:00Z' } })
+    await service.scheduler().stopAll()
+    const store = await openLoopStoreSession(dbPath)
+    try {
+      await store.run("UPDATE loop_jobs SET status='ready' WHERE id=?", job.id)
+    } finally {
+      await store.close()
+    }
+    const draftPath = join(workspaceDir, '.work/drafts', job.id, 'chapters', '01.md')
+    await mkdir(join(workspaceDir, '.work', 'drafts', job.id, 'chapters'), { recursive: true })
+    // Write an empty draft that would fail assertDraftAcceptable.
+    await writeFile(draftPath, '```json\n{"role":"writer","stopCondition":"proceed"}\n```')
+    const content = await service.draft(job.id)
+    expect(content).not.toBeNull()
+    expect(content?.invalidDraft).toBe(true)
+    // Accept still throws the draft_invalid error.
+    await expect(service.accept(job.id, job.sourceHash)).rejects.toThrow(/draft_invalid/)
+    // But reject succeeds.
+    await expect(service.reject(job.id)).resolves.toBeUndefined()
+  })
 })

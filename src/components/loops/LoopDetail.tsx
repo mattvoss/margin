@@ -32,6 +32,7 @@ interface LoopDraft {
   previewContent: string
   stale: boolean
   conflicts: number
+  invalidDraft: boolean
 }
 interface LoopDetailPayload {
   job: WritingLoopJob & { stopReason?: string | null }
@@ -281,6 +282,7 @@ export function LoopDetail({ job: initialJob, workspace, onBack, onChanged }: { 
             stale={Boolean(stalePreview) || draft.stale}
             conflicts={stalePreview?.conflicts ?? draft.conflicts}
             error={error}
+            invalidDraft={draft.invalidDraft}
             cleanReadEnabled={cleanRead}
             onToggleCleanRead={() => setCleanRead((enabled) => !enabled)}
             readOnly={!canReject}
@@ -338,7 +340,7 @@ async function readLoopDraft(response: Response): Promise<LoopDraft | null> {
     || typeof draft.currentSource !== 'string' || typeof draft.currentSourceHash !== 'string'
     || typeof draft.previewContent !== 'string' || typeof draft.path !== 'string'
     || typeof draft.stale !== 'boolean' || typeof draft.conflicts !== 'number') return null
-  return draft as unknown as LoopDraft
+  return { ...draft, invalidDraft: draft.invalidDraft === true } as unknown as LoopDraft
 }
 
 async function responseError(response: Response, fallback: string): Promise<Error> {
