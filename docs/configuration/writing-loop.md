@@ -52,7 +52,7 @@ rehydrated and overdue one-shot jobs are claimed for one run; an interrupted
 `running` job becomes `failed` rather than silently resuming partial model work.
 Failed, missed, and cancelled runs can be retried from their detail view.
 
-The scheduler is designed for a single Margin server process. Multiple server
+Reads and writes share one DuckDB connection per data root, serialized so that a long-running model call does not block the UI: the loop list, loop detail, and Activity stream stay responsive while a run is in progress. The scheduler is designed for a single Margin server process. Multiple server
 instances sharing the same database/workspace are not supported: cron timers and
 in-memory concurrency limits are process-local, even though database claims are
 conditional. Use one active server instance for scheduled Writing Loops. The

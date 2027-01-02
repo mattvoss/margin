@@ -15,13 +15,13 @@ import {
   getLoopJob,
   listLoopJobs,
   loopsDbPath,
-  type LoopStoreSession,
   readEvents,
   recordAttempt,
   recordFinding,
   recordSpawn,
   transitionOwnedJob,
-  withLoopStoreSession,
+  withTx,
+  closeLoopDbs,
   type LoopJob,
   type LoopJobInput,
   type LoopStatus,
@@ -86,8 +86,6 @@ export class LoopService {
   private readonly backgroundRuns = new Map<string, Promise<void>>()
   private schedulerStarted = false
   private dueCheckTimer: ReturnType<typeof setInterval> | null = null
-  private readonly runStores = new Map<string, LoopStoreSession>()
-  private readonly pendingEventWrites = new Set<Promise<unknown>>()
   private readonly queuedByDocument = new Set<string>()
 
   private readonly deps: LoopServiceDeps
@@ -107,13 +105,13 @@ export class LoopService {
     return this.deps.now?.() ?? new Date()
   }
 
-  private async persistCreatedJob(store: LoopStoreSession, input: LoopJobInput, source: string): Promise<void> {
+  private async persistCreatedJob(tx: import('./loop-store.server').LoopTx, input: LoopJobInput, source: string): Promise<void> {
     const workDir = resolve(this.deps.workspaceDir, '.work', 'loops', input.id)
     await mkdir(workDir, { recursive: true })
     await writeFile(resolve(workDir, 'base.md'), source, 'utf8')
     await this.ensureGitignore()
     try {
-      const created = await createLoopJobIfArtifactIdle(store, input)
+      const created = await createLoopJobIfArtifactIdle(tx, input)
       if (!created) throw new Error('A writing loop already exists for this document.')
     } catch (error) {
       await rm(workDir, { recursive: true, force: true })
@@ -154,13 +152,13 @@ export class LoopService {
       modelRefs: input.roleModelRefs ?? {},
     }
 
-    await withLoopStoreSession(this.dbPath, async (store) => {
+    await withTx(this.dbPath, async (tx) => {
       if (schedule.kind === 'now' && this.queuedByDocument.has(`${workspaceId}\u0000${input.artifactPath}`)) {
         throw new Error('A writing loop already exists for this document.')
       }
       if (schedule.kind === 'now') this.queuedByDocument.add(`${workspaceId}\u0000${input.artifactPath}`)
       try {
-        await this.persistCreatedJob(store, jobInput, source)
+        await this.persistCreatedJob(tx, jobInput, source)
       } catch (error) {
         this.queuedByDocument.delete(`${workspaceId}\u0000${input.artifactPath}`)
         throw error
@@ -178,28 +176,22 @@ export class LoopService {
   }
 
   async list(status?: LoopStatus | 'any'): Promise<LoopJob[]> {
-    return withLoopStoreSession(this.dbPath, async (store) => {
-      return listLoopJobs(store, { workspaceId: this.deps.workspaceId, status })
+    return withTx(this.dbPath, async (tx) => {
+      return listLoopJobs(tx, { workspaceId: this.deps.workspaceId, status })
     })
   }
 
   async get(id: string): Promise<LoopJob | null> {
-    return withLoopStoreSession(this.dbPath, async (store) => {
-      const job = await getLoopJob(store, id)
+    return withTx(this.dbPath, async (tx) => {
+      const job = await getLoopJob(tx, id)
       return job?.workspaceId === this.deps.workspaceId ? job : null
     })
   }
 
   async events(id: string, after = 0) {
-    const activeStore = this.runStores.get(id)
-    if (activeStore) {
-      await this.requireOwnedJob(activeStore, id)
-      return readEvents(activeStore, id, after)
-    }
-
-    return withLoopStoreSession(this.dbPath, async (store) => {
-      await this.requireOwnedJob(store, id)
-      return readEvents(store, id, after)
+    return withTx(this.dbPath, async (tx) => {
+      await this.requireOwnedJob(tx, id)
+      return readEvents(tx, id, after)
     })
   }
 
@@ -214,8 +206,8 @@ export class LoopService {
     conflicts: number
     invalidDraft: boolean
   } | null> {
-    return withLoopStoreSession(this.dbPath, async (store) => {
-      const job = await this.requireOwnedJob(store, id)
+    return withTx(this.dbPath, async (tx) => {
+      const job = await this.requireOwnedJob(tx, id)
       const draftPath = this.draftPath(job)
       const basePath = resolve(this.deps.workspaceDir, '.work', 'loops', id, 'base.md')
       const [content, base] = await Promise.all([
@@ -251,8 +243,8 @@ export class LoopService {
   }
 
   async handback(id: string): Promise<Record<string, unknown> | null> {
-    return withLoopStoreSession(this.dbPath, async (store) => {
-      await this.requireOwnedJob(store, id)
+    return withTx(this.dbPath, async (tx) => {
+      await this.requireOwnedJob(tx, id)
       try {
         const content = await readFile(resolve(this.deps.workspaceDir, '.work', 'loops', id, 'handback.json'), 'utf8').catch(() => null)
         if (!content) return null
@@ -266,8 +258,8 @@ export class LoopService {
   }
 
   async accept(id: string, expectedSourceHash: string): Promise<DraftMergeResult> {
-    return withLoopStoreSession(this.dbPath, async (store) => {
-      const job = await this.requireOwnedJob(store, id)
+    return withTx(this.dbPath, async (tx) => {
+      const job = await this.requireOwnedJob(tx, id)
       if (job.status !== 'ready') throw new Error('Only a ready loop draft can be accepted.')
       const sourcePath = await this.resolveArtifact(job.artifactPath)
       const currentSource = await readFile(sourcePath, 'utf8')
@@ -303,7 +295,7 @@ export class LoopService {
         return { merged: acceptedContent, conflicts: 0, status: 'stale', hunks: merge.hunks, currentSourceHash }
       }
       await writeFile(sourcePath, acceptedContent, 'utf8')
-      if (!await transitionOwnedJob(store, this.deps.workspaceId, { id, from: 'ready', to: 'accepted', set: { finished_at: this.now().toISOString() } })) {
+      if (!await transitionOwnedJob(tx, this.deps.workspaceId, { id, from: 'ready', to: 'accepted', set: { finished_at: this.now().toISOString() } })) {
         throw new Error('Loop changed while accepting the draft.')
       }
       await rm(resolve(this.deps.workspaceDir, '.work', 'drafts', id), { recursive: true, force: true })
@@ -318,8 +310,8 @@ export class LoopService {
   }
 
   async confirmAccept(id: string, expectedCurrentHash: string): Promise<DraftMergeResult> {
-    return withLoopStoreSession(this.dbPath, async (store) => {
-      const job = await this.requireOwnedJob(store, id)
+    return withTx(this.dbPath, async (tx) => {
+      const job = await this.requireOwnedJob(tx, id)
       if (job.status !== 'ready') throw new Error('Only a ready loop draft can be accepted.')
       const sourcePath = await this.resolveArtifact(job.artifactPath)
       let currentSource = await readFile(sourcePath, 'utf8')
@@ -340,7 +332,7 @@ export class LoopService {
       currentSourceHash = contentHash(currentSource)
       if (currentSourceHash !== expectedCurrentHash) return this.stalePreview(job, currentSource, currentSourceHash)
       await writeFile(sourcePath, mergedContent, 'utf8')
-      const accepted = await transitionOwnedJob(store, this.deps.workspaceId, { id, from: 'ready', to: 'accepted', set: { finished_at: this.now().toISOString() } })
+      const accepted = await transitionOwnedJob(tx, this.deps.workspaceId, { id, from: 'ready', to: 'accepted', set: { finished_at: this.now().toISOString() } })
       if (!accepted) throw new Error('Loop changed while accepting the draft.')
       await rm(resolve(this.deps.workspaceDir, '.work', 'drafts', id), { recursive: true, force: true })
       return { merged: mergedContent, conflicts: 0, status: 'merged', hunks: merge.hunks }
@@ -363,8 +355,8 @@ export class LoopService {
   }
 
   async previewAccept(id: string): Promise<DraftMergeResult> {
-    return withLoopStoreSession(this.dbPath, async (store) => {
-      const job = await this.requireOwnedJob(store, id)
+    return withTx(this.dbPath, async (tx) => {
+      const job = await this.requireOwnedJob(tx, id)
       if (job.status !== 'ready') throw new Error('Only a ready loop draft can be previewed.')
       const sourcePath = await this.resolveArtifact(job.artifactPath)
       const basePath = resolve(this.deps.workspaceDir, '.work', 'loops', id, 'base.md')
@@ -385,23 +377,23 @@ export class LoopService {
   }
 
   async reject(id: string): Promise<void> {
-    await withLoopStoreSession(this.dbPath, async (store) => {
-      const job = await this.requireOwnedJob(store, id)
+    await withTx(this.dbPath, async (tx) => {
+      const job = await this.requireOwnedJob(tx, id)
       if (job.status !== 'ready' && job.status !== 'needs_input' && job.status !== 'failed') {
         throw new Error(`Cannot reject a loop while it is ${job.status}.`)
       }
       await rm(resolve(this.deps.workspaceDir, '.work', 'drafts', id), { recursive: true, force: true })
-      if (!await transitionOwnedJob(store, this.deps.workspaceId, { id, from: job.status, to: 'rejected', set: { finished_at: this.now().toISOString() } })) {
+      if (!await transitionOwnedJob(tx, this.deps.workspaceId, { id, from: job.status, to: 'rejected', set: { finished_at: this.now().toISOString() } })) {
         throw new Error('Loop changed while rejecting the draft.')
       }
     })
   }
 
   async cancel(id: string): Promise<void> {
-    await withLoopStoreSession(this.dbPath, async (store) => {
-      const job = await this.requireOwnedJob(store, id)
+    await withTx(this.dbPath, async (tx) => {
+      const job = await this.requireOwnedJob(tx, id)
       if (job.status === 'accepted' || job.status === 'rejected' || job.status === 'cancelled') return
-      if (!await transitionOwnedJob(store, this.deps.workspaceId, { id, from: job.status, to: 'cancelled', set: { stop_reason: 'author_cancelled' } })) return
+      if (!await transitionOwnedJob(tx, this.deps.workspaceId, { id, from: job.status, to: 'cancelled', set: { stop_reason: 'author_cancelled' } })) return
       this.activeRuns.get(id)?.abort()
       this.activeRuns.delete(id)
       this.schedulerInstance?.cancel(id)
@@ -409,14 +401,14 @@ export class LoopService {
   }
 
   async retryJob(id: string): Promise<LoopJob> {
-    return withLoopStoreSession(this.dbPath, async (store) => {
-      const job = await this.requireOwnedJob(store, id)
+    return withTx(this.dbPath, async (tx) => {
+      const job = await this.requireOwnedJob(tx, id)
       if (!['failed', 'missed', 'cancelled'].includes(job.status)) {
         throw new Error(`Cannot retry a loop while it is ${job.status}.`)
       }
-      const queued = await retryLoopJob(store, id, this.deps.workspaceId, job.status, this.now().toISOString())
+      const queued = await retryLoopJob(tx, id, this.deps.workspaceId, job.status, this.now().toISOString())
       if (!queued) throw new Error('Loop changed while retrying; refresh and try again.')
-      await recordAttempt(store, {
+      await recordAttempt(tx, {
         id: `${id}-attempt-${queued.attemptCount + 1}`,
         loopId: id,
         attemptNo: queued.attemptCount + 1,
@@ -430,14 +422,14 @@ export class LoopService {
 
   async resume(id: string, answer: string): Promise<LoopJob> {
     if (!answer.trim()) throw new Error('An answer is required to resume the loop.')
-    return withLoopStoreSession(this.dbPath, async (store) => {
-      const job = await this.requireOwnedJob(store, id)
+    return withTx(this.dbPath, async (tx) => {
+      const job = await this.requireOwnedJob(tx, id)
       if (job.status !== 'needs_input') throw new Error('This loop is not waiting for input.')
       const config = safeJson(job.configJson)
       config.resumeAnswer = answer
-      const resumed = await transitionOwnedJob(store, this.deps.workspaceId, { id, from: 'needs_input', to: 'queued', set: { config_json: JSON.stringify(config) } })
+      const resumed = await transitionOwnedJob(tx, this.deps.workspaceId, { id, from: 'needs_input', to: 'queued', set: { config_json: JSON.stringify(config) } })
       if (!resumed) throw new Error('Loop changed while resuming; refresh and try again.')
-      const queuedJob = await getLoopJob(store, id)
+      const queuedJob = await getLoopJob(tx, id)
       if (!queuedJob) throw new Error('Loop disappeared while resuming.')
       this.startInBackground(id, queuedJob)
       return queuedJob
@@ -445,15 +437,15 @@ export class LoopService {
   }
 
   async reschedule(id: string, at: string, timezone: string): Promise<LoopJob> {
-    return withLoopStoreSession(this.dbPath, async (store) => {
-      const job = await this.requireOwnedJob(store, id)
+    return withTx(this.dbPath, async (tx) => {
+      const job = await this.requireOwnedJob(tx, id)
       if (job.status !== 'scheduled') throw new Error('Only scheduled loops can be rescheduled.')
       const cronExpr = dateTimeToCron(at, timezone)
-      await store.run(
+      await tx.run(
         `UPDATE loop_jobs SET schedule_kind='once', cron_expr=?, timezone=?, next_run_at=?, updated_at=? WHERE id=?`,
         cronExpr, timezone, at, this.now().toISOString(), id,
       )
-      const updated = await getLoopJob(store, id)
+      const updated = await getLoopJob(tx, id)
       if (!updated) throw new Error('Loop disappeared while rescheduling.')
       this.getScheduler().sync(updated)
       return updated
@@ -462,41 +454,43 @@ export class LoopService {
 
   async run(id: string, claimedJob?: LoopJob): Promise<void> {
     if (this.activeRuns.has(id)) throw new Error('This writing loop is already running.')
-      const job = claimedJob ?? await this.get(id)
-      if (!job) throw new Error('Writing loop not found.')
+    const job = claimedJob ?? await this.get(id)
+    if (!job) throw new Error('Writing loop not found.')
     const controller = new AbortController()
     this.activeRuns.set(id, controller)
     try {
-      await withLoopStoreSession(this.dbPath, async (store) => {
-        this.runStores.set(id, store)
-        try {
-          const attemptNo = job.attemptCount + 1
-          await recordAttempt(store, {
-            id: `${id}-attempt-${attemptNo}-${randomUUID()}`,
-            loopId: id,
-            attemptNo,
-            scheduledFor: job.scheduleKind === 'once' ? job.nextRunAt : null,
-            startedAt: this.now().toISOString(),
-            outcome: 'started',
-          })
-          await store.run('UPDATE loop_jobs SET attempt_count=? WHERE id=? AND workspace_id=? AND status=?', attemptNo, id, this.deps.workspaceId, job.status)
-          const runner = this.makeRunner(store)
-          await runner.runJob(job, controller.signal)
-        } catch (error) {
-          const currentJob = await getLoopJob(store, id)
+      // Record the attempt and bump the counter in one short transaction, then
+      // hand off to the runner. The runner's store methods each open their own
+      // short transactions, so LLM calls never hold the database queue.
+      await withTx(this.dbPath, async (tx) => {
+        const attemptNo = job.attemptCount + 1
+        await recordAttempt(tx, {
+          id: `${id}-attempt-${attemptNo}-${randomUUID()}`,
+          loopId: id,
+          attemptNo,
+          scheduledFor: job.scheduleKind === 'once' ? job.nextRunAt : null,
+          startedAt: this.now().toISOString(),
+          outcome: 'started',
+        })
+        await tx.run('UPDATE loop_jobs SET attempt_count=? WHERE id=? AND workspace_id=? AND status=?', attemptNo, id, this.deps.workspaceId, job.status)
+      })
+      const runner = this.makeRunner()
+      try {
+        await runner.runJob(job, controller.signal)
+      } catch (error) {
+        await withTx(this.dbPath, async (tx) => {
+          const currentJob = await getLoopJob(tx, id)
           if (currentJob?.status === 'running') {
-            await transitionOwnedJob(store, this.deps.workspaceId, {
+            await transitionOwnedJob(tx, this.deps.workspaceId, {
               id,
               from: 'running',
               to: 'failed',
               set: { stop_reason: error instanceof Error ? error.message : String(error) },
             })
           }
-          throw error
-        } finally {
-          this.runStores.delete(id)
-        }
-      })
+        })
+        throw error
+      }
     } finally {
       this.activeRuns.delete(id)
     }
@@ -504,18 +498,17 @@ export class LoopService {
 
   async waitForBackgroundRuns(): Promise<void> {
     await Promise.allSettled(this.backgroundRuns.values())
-    await Promise.allSettled([...this.pendingEventWrites])
   }
 
   async processDueScheduled(): Promise<void> {
     if (this.activeRuns.size > 0) return
-    await withLoopStoreSession(this.dbPath, async (store) => {
-      const rows = await store.all<{ id: string }>(
+    await withTx(this.dbPath, async (tx) => {
+      const rows = await tx.all<{ id: string }>(
         "SELECT id FROM loop_jobs WHERE workspace_id=? AND status IN ('scheduled','missed') AND (next_run_at<=? OR next_run_at IS NULL) ORDER BY next_run_at ASC LIMIT 1",
         this.deps.workspaceId,
         this.now().toISOString(),
       )
-      const claimed = rows[0] ? await claimJob(store, rows[0].id, this.deps.workspaceId, this.now().toISOString()) : null
+      const claimed = rows[0] ? await claimJob(tx, rows[0].id, this.deps.workspaceId, this.now().toISOString()) : null
       if (claimed) this.startInBackground(claimed.id, claimed)
     })
   }
@@ -555,20 +548,22 @@ export class LoopService {
     const dueJobs = jobs.filter((job) => job.status === 'scheduled' && job.nextRunAt && new Date(job.nextRunAt).getTime() <= this.now().getTime())
     const oldestDue = dueJobs.sort((left, right) => (left.nextRunAt ?? '').localeCompare(right.nextRunAt ?? ''))[0]
     if (!runningJob && oldestDue) {
-      await withLoopStoreSession(this.dbPath, async (store) => {
-        const claimed = await claimJob(store, oldestDue.id, this.deps.workspaceId, this.now().toISOString())
+      await withTx(this.dbPath, async (tx) => {
+        const claimed = await claimJob(tx, oldestDue.id, this.deps.workspaceId, this.now().toISOString())
         if (claimed) this.enqueueDocument(claimed)
       })
     }
 
     for (const job of jobs) {
       if (job.status === 'running') {
-        await withLoopStoreSession(this.dbPath, (store) => transitionOwnedJob(store, this.deps.workspaceId, {
-          id: job.id,
-          from: 'running',
-          to: 'failed',
-          set: { stop_reason: 'server_restarted_during_run' },
-        }))
+        await withTx(this.dbPath, async (tx) => {
+          await transitionOwnedJob(tx, this.deps.workspaceId, {
+            id: job.id,
+            from: 'running',
+            to: 'failed',
+            set: { stop_reason: 'server_restarted_during_run' },
+          })
+        })
         continue
       }
     }
@@ -582,14 +577,14 @@ export class LoopService {
     if (this.schedulerInstance) return this.schedulerInstance
     this.schedulerInstance = new LoopScheduler({
       listDueScheduled: async () => {
-        return withLoopStoreSession(this.dbPath, async (store) => {
-          const rows = await store.all<{ id: string }>(
+        return withTx(this.dbPath, async (tx) => {
+          const rows = await tx.all<{ id: string }>(
             "SELECT id FROM loop_jobs WHERE workspace_id = ? AND status='scheduled' AND next_run_at IS NOT NULL ORDER BY next_run_at",
             this.deps.workspaceId,
           )
           const jobs: LoopJob[] = []
           for (const row of rows) {
-            const job = await getLoopJob(store, row.id)
+            const job = await getLoopJob(tx, row.id)
             if (job) jobs.push(job)
           }
           return jobs
@@ -607,8 +602,8 @@ export class LoopService {
 
   private async claimAndRun(id: string, at: string): Promise<void> {
     if (this.activeRuns.size > 0) return
-    await withLoopStoreSession(this.dbPath, async (store) => {
-      const claimed = await claimJob(store, id, this.deps.workspaceId, at)
+    await withTx(this.dbPath, async (tx) => {
+      const claimed = await claimJob(tx, id, this.deps.workspaceId, at)
       if (claimed) await this.startInBackground(claimed.id, claimed)
     })
   }
@@ -618,6 +613,10 @@ export class LoopService {
     this.dueCheckTimer = null
     this.schedulerInstance?.stopAll()
     this.schedulerStarted = false
+  }
+
+  async close(): Promise<void> {
+    await closeLoopDbs()
   }
 
   private draftPath(job: LoopJob): string {
@@ -639,18 +638,24 @@ export class LoopService {
     await writeFile(gitignorePath, `${existing.trimEnd()}${existing.trim() ? '\n' : ''}.work/\n`, 'utf8')
   }
 
-  private async requireOwnedJob(store: LoopStoreSession, id: string): Promise<LoopJob> {
-    const job = await getLoopJob(store, id)
+  private async requireOwnedJob(tx: import('./loop-store.server').LoopTx, id: string): Promise<LoopJob> {
+    const job = await getLoopJob(tx, id)
     if (!job || job.workspaceId !== this.deps.workspaceId) throw new Error('Writing loop not found.')
     return job
   }
 
-  private makeRunner(store: LoopStoreSession): LoopRunner {
-    const appendTrackedEvent = (loopId: string, type: string, payload: Record<string, unknown>) => {
-      const pending = appendEvent(store, loopId, type, payload)
-      this.pendingEventWrites.add(pending)
-      void pending.finally(() => this.pendingEventWrites.delete(pending))
-      return pending
+  private makeRunner(): LoopRunner {
+    const dbPath = this.dbPath
+    const workspaceId = this.deps.workspaceId
+    const store = {
+      getJob: (id: string) => withTx(dbPath, async (tx) => getLoopJob(tx, id)),
+      transitionJob: (input: { id: string; from: string; to: string; set?: Record<string, unknown>; now?: string }) =>
+        withTx(dbPath, async (tx) => transitionOwnedJob(tx, workspaceId, input)),
+      appendEvent: (loopId: string, type: string, payload: Record<string, unknown>) =>
+        withTx(dbPath, async (tx) => appendEvent(tx, loopId, type, payload)),
+      recordSpawn: (input: Record<string, unknown>) => withTx(dbPath, async (tx) => recordSpawn(tx, input as never)),
+      recordFinding: (input: Record<string, unknown>) => withTx(dbPath, async (tx) => recordFinding(tx, input as never)),
+      recordAttempt: (input: Record<string, unknown>) => withTx(dbPath, async (tx) => recordAttempt(tx, input as never)),
     }
 
     return new LoopRunner({
@@ -658,18 +663,7 @@ export class LoopService {
       llm: this.deps.llm,
       modelRef: this.deps.modelRef,
       promptDir: this.deps.promptDir,
-      store: {
-        getJob: (id) => getLoopJob(store, id),
-        transitionJob: (input) => transitionOwnedJob(store, this.deps.workspaceId, {
-          ...input,
-          from: input.from as LoopStatus,
-          to: input.to as LoopStatus,
-        }),
-        appendEvent: appendTrackedEvent,
-        recordSpawn: (input) => recordSpawn(store, input as never),
-        recordFinding: (input) => recordFinding(store, input as never),
-        recordAttempt: (input) => recordAttempt(store, input as never),
-      },
+      store,
     })
   }
 }
@@ -678,7 +672,7 @@ function safeJson(input: string | null): Record<string, unknown> {
   if (!input) return {}
   try {
     const value: unknown = JSON.parse(input)
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
   } catch {
     return {}
   }

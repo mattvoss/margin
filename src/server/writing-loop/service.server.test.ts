@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { openLoopStoreSession, appendEvent } from './loop-store.server'
+import { openLoopStore, appendEvent, withTx, closeLoopDbs } from './loop-store.server'
 import { contentHash } from './accept.server'
 import { LoopService } from './service.server'
 
@@ -30,6 +30,7 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   await service.stopScheduler()
+  await closeLoopDbs()
   await rm(root, { recursive: true, force: true })
 })
 
@@ -129,7 +130,7 @@ describe('LoopService', () => {
       schedule: { kind: 'once', at: '2027-01-02T00:00:00Z', timezone: 'UTC' },
     })
     writerService.scheduler().stopAll()
-    const store = await openLoopStoreSession(dbPath)
+    const store = await openLoopStore(dbPath)
     try {
       await store.run('UPDATE loop_jobs SET next_run_at=? WHERE id=?', '2026-12-30T23:59:00Z', job.id)
     } finally {
@@ -167,7 +168,7 @@ describe('LoopService', () => {
       schedule: { kind: 'once', at: '2027-01-02T00:00:00Z', timezone: 'UTC' },
     })
     service.scheduler().stopAll()
-    const store = await openLoopStoreSession(dbPath)
+    const store = await openLoopStore(dbPath)
     try {
       await store.run("UPDATE loop_jobs SET status='running' WHERE id=?", job.id)
     } finally {
@@ -262,7 +263,7 @@ describe('LoopService', () => {
       schedule: { kind: 'once', at: '2027-01-02T00:00:00Z' },
     })
     otherWorkspace.scheduler().stopAll()
-    const store = await openLoopStoreSession(dbPath)
+    const store = await openLoopStore(dbPath)
     try {
       await store.run('UPDATE loop_jobs SET next_run_at=? WHERE id=?', '2026-12-30T23:59:00Z', job.id)
     } finally {
@@ -282,22 +283,134 @@ describe('LoopService', () => {
       brief: 'Run and stream events.',
       schedule: { kind: 'once', at: '2027-01-02T00:00:00Z' },
     })
-    const store = await openLoopStoreSession(dbPath)
-    try {
-      await appendEvent(store, job.id, 'round_started', { round: 1 })
-      await appendEvent(store, job.id, 'handback', { stop: 'round_cap' })
-    } finally {
-      await store.close()
-    }
+    await withTx(dbPath, async (tx) => {
+      await appendEvent(tx, job.id, 'round_started', { round: 1 })
+      await appendEvent(tx, job.id, 'handback', { stop: 'round_cap' })
+    })
     const events = await service.events(job.id, 0)
     expect(events.map((event) => event.type)).toEqual(['round_started', 'handback'])
     expect(events.map((event) => event.seq)).toEqual([1, 2])
   })
 
+
+  it('does not block reads while a run is in progress (concurrency regression)', async () => {
+    // LLM that never resolves on its own — simulates a long-running model call.
+    let releaseLlm: () => void = () => {}
+    const llmBlocked = new Promise((resolve) => { releaseLlm = () => resolve({ text: 'AI draft of the chapter that is longer than the base paragraph.' }) })
+    const blockingService = new LoopService({
+      workspaceDir,
+      workspaceId: 'workspace-test',
+      dbPath,
+      llm: () => llmBlocked as never,
+      modelRef: () => undefined,
+      now: () => new Date('2027-01-01T00:00:00Z'),
+    })
+    const { job } = await blockingService.create({ artifactPath: 'chapters/01.md', brief: 'Block during run.' })
+    // The run starts in the background; the LLM is blocked.
+    // Wait for the run to reach 'running' status (the attempt record tx commits
+    // before the LLM call, but after the transition).
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // While the run is blocked on the LLM, reads must still resolve.
+    const listResult = await Promise.race([
+      blockingService.list(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('list() timed out')), 5000)),
+    ])
+    expect(listResult).toHaveLength(1)
+    expect(['running']).toContain(listResult[0].status)
+
+    const getResult = await Promise.race([
+      blockingService.get(job.id),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('get() timed out')), 5000)),
+    ])
+    expect(getResult?.status).toBe('running')
+
+    const eventsResult = await Promise.race([
+      blockingService.events(job.id, 0),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('events() timed out')), 3000)),
+    ])
+    expect(Array.isArray(eventsResult)).toBe(true)
+
+    // Release the LLM so the run completes and the service can close cleanly.
+    releaseLlm()
+    await blockingService.waitForBackgroundRuns()
+    await blockingService.stopScheduler()
+  })
+  it('writes run events in seq order', async () => {
+    const writerService = new LoopService({
+      workspaceDir,
+      workspaceId: 'workspace-test',
+      dbPath,
+      llm: async () => ({ text: 'This is the improved draft of the chapter.\n' }),
+      modelRef: () => undefined,
+      now: () => new Date('2027-01-01T00:00:00Z'),
+    })
+    const { job } = await writerService.create({ artifactPath: 'chapters/01.md', brief: 'Run with events.' })
+    await writerService.waitForBackgroundRuns()
+    const events = await writerService.events(job.id, 0)
+    expect(events.map((e) => e.type)).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^status$/),
+      'spawn_started',
+      'spawn_done',
+      'round_started',
+    ]))
+    // Verify seq is strictly increasing.
+    for (let i = 1; i < events.length; i++) {
+      expect(events[i].seq).toBeGreaterThan(events[i - 1].seq)
+    }
+    await writerService.stopScheduler()
+  })
+
+  it('does not start a second run while one is active', async () => {
+    let releaseLlm: () => void = () => {}
+    const llmBlocked = new Promise((resolve) => { releaseLlm = () => resolve({ text: 'AI draft of the chapter text here.\n' }) })
+    const blockingService = new LoopService({
+      workspaceDir,
+      workspaceId: 'workspace-test',
+      dbPath,
+      llm: () => llmBlocked as never,
+      modelRef: () => undefined,
+      now: () => new Date('2027-01-01T00:00:00Z'),
+    })
+    const { job } = await blockingService.create({ artifactPath: 'chapters/01.md', brief: 'Block during run.' })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    // Starting a second run for the same job should throw.
+    await expect(blockingService.run(job.id)).rejects.toThrow(/already running/i)
+
+    releaseLlm()
+    await blockingService.waitForBackgroundRuns()
+    await blockingService.stopScheduler()
+  })
+
+  it('cancels an in-progress run', async () => {
+    let releaseLlm: () => void = () => {}
+    const llmBlocked = new Promise((resolve) => { releaseLlm = () => resolve({ text: 'AI draft of the chapter text here.\n' }) })
+    const blockingService = new LoopService({
+      workspaceDir,
+      workspaceId: 'workspace-test',
+      dbPath,
+      llm: () => llmBlocked as never,
+      modelRef: () => undefined,
+      now: () => new Date('2027-01-01T00:00:00Z'),
+    })
+    const { job } = await blockingService.create({ artifactPath: 'chapters/01.md', brief: 'Cancel during run.' })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    await blockingService.cancel(job.id)
+    expect((await blockingService.get(job.id))?.status).toBe('cancelled')
+
+    // Release the LLM so the aborted run can clean up.
+    releaseLlm()
+    await blockingService.waitForBackgroundRuns()
+    await blockingService.stopScheduler()
+  })
+
   it('can read a ready draft, merge it over source changes, and reject it', async () => {
     const { job } = await service.create({ artifactPath: 'chapters/01.md', brief: 'revise', schedule: { kind: 'once', at: '2027-01-02T00:00:00Z' } })
     await service.scheduler().stopAll()
-    const store = await openLoopStoreSession(dbPath)
+    const store = await openLoopStore(dbPath)
     try {
       await store.run("UPDATE loop_jobs SET status='ready' WHERE id=?", job.id)
     } finally {
@@ -328,7 +441,7 @@ describe('LoopService', () => {
 
     const second = await service.create({ artifactPath: 'chapters/01.md', brief: 'another', schedule: { kind: 'once', at: '2027-01-03T00:00:00Z' } })
     await service.scheduler().stopAll()
-    const store2 = await openLoopStoreSession(dbPath)
+    const store2 = await openLoopStore(dbPath)
     try { await store2.run("UPDATE loop_jobs SET status='ready' WHERE id=?", second.job.id) } finally { await store2.close() }
     await service.reject(second.job.id)
     expect(await service.draft(second.job.id)).toBeNull()
@@ -337,7 +450,7 @@ describe('LoopService', () => {
   it('serves an invalid draft so the author can reject it', async () => {
     const { job } = await service.create({ artifactPath: 'chapters/01.md', brief: 'revise', schedule: { kind: 'once', at: '2027-01-02T00:00:00Z' } })
     await service.scheduler().stopAll()
-    const store = await openLoopStoreSession(dbPath)
+    const store = await openLoopStore(dbPath)
     try {
       await store.run("UPDATE loop_jobs SET status='ready' WHERE id=?", job.id)
     } finally {

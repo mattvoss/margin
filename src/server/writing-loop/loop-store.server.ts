@@ -1,12 +1,17 @@
 /**
  * DuckDB store for Writing Loop jobs and history.
  *
- * One database per data root (`novel_loops.duckdb`), keyed by the resolved path
- * so the connection is serialized like `withRagStore`. Prose and agent-facing
- * artifacts live as files under `.work/`; this database stores only jobs,
- * schedules, attempts, rounds, spawns, events, findings, and draft-version
- * metadata. State transitions are conditional updates to prevent double-claims
- * by the scheduler, the UI retry path, and resume racing the cron callback.
+ * One database per data root (`novel_loops.duckdb`), keyed by the resolved
+ * path. A single DuckDB instance and connection is opened per path, cached for
+ * the life of the process, and shared by every reader and writer. Whole
+ * transactions are serialized per path through `withTx`, so reads never block
+ * on a long-running loop run and the connection is never opened per request.
+ *
+ * Prose and agent-facing artifacts live as files under `.work/`; this database
+ * stores only jobs, schedules, attempts, rounds, spawns, events, findings, and
+ * draft-version metadata. State transitions are conditional updates to prevent
+ * double-claims by the scheduler, the UI retry path, and resume racing the cron
+ * callback.
  *
  * Tables are intentionally workspace-scoped; workspaces are linked outside the
  * data root, so there is no per-workspace DB file here.
@@ -201,50 +206,98 @@ const MIGRATIONS: Array<{ version: number; sql: string }> = [
   { version: 2, sql: 'ALTER TABLE loop_jobs ADD COLUMN IF NOT EXISTS base_snapshot_path VARCHAR' },
 ]
 
-export interface LoopStore {
+/**
+ * Operations executed within a single serialized database transaction.
+ * Replaces the old `LoopStore`/`LoopStoreSession`: all callers go through
+ * `withTx`, which wraps `BEGIN`/`COMMIT`/`ROLLBACK` around the callback.
+ *
+ * `notify` registers a loop id for notification after the transaction
+ * commits successfully. Notifications never fire on rollback, so subscribers
+ * always observe committed state.
+ */
+export interface LoopTx {
   all<T extends Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T[]>
   run(sql: string, ...params: unknown[]): Promise<void>
-  close(): Promise<void>
+  notify(loopId: string): void
 }
 
-export interface LoopStoreSession extends LoopStore {
-  getJob(id: string): Promise<LoopJob | null>
-  listDueScheduled(): Promise<LoopJob[]>
+/**
+ * One connection per resolved database path, cached for the life of the
+ * process. `DuckDBInstance.fromCache` shares a single managed instance per
+ * file; reusing one connection avoids reopening and replaying the schema on
+ * every call and avoids the "MarkBlockAsModified called with already freed
+ * block id" corruption that independent instances cause under concurrent
+ * access.
+ */
+interface LoopDb {
+  instance: DuckDBInstance
+  connection: DuckDBConnection
 }
 
-const dbQueues = new Map<string, Promise<unknown>>()
-/** Serialize complete store sessions by database path. */
-export async function withLoopStoreSession<T>(path: string, operation: (store: LoopStoreSession) => Promise<T>): Promise<T> {
+const databases = new Map<string, LoopDb>()
+const txQueues = new Map<string, Promise<unknown>>()
+/**
+ * Run a whole transaction atomically on the single shared connection for `path`.
+ * A per-path promise queue serializes transactions so the connection's
+ * transaction state is never interleaved across callers. Concurrency is safe:
+ * callers that overlap are serialized by the queue. Calling `withTx` on the
+ * same path from within an in-flight `withTx` callback would deadlock on the
+ * queue, so keep multi-statement work within a single callback.
+ */
+export async function withTx<T>(path: string, fn: (tx: LoopTx) => Promise<T>): Promise<T> {
   const key = resolve(path)
-  const previous = dbQueues.get(key) ?? Promise.resolve()
+  const previous = txQueues.get(key) ?? Promise.resolve()
   const task = previous.catch(() => undefined).then(async () => {
-    const store = await openLoopStoreSession(key)
+    // Open (or reuse) the connection inside the queue so two concurrent calls
+    // on the same path never initialise the database at the same time.
+    const db = await openLoopDb(key)
+    const pendingNotifies = new Set<string>()
+    await db.connection.run('BEGIN')
     try {
-      return await operation(store)
-    } finally {
-      await store.close()
+      const tx: LoopTx = {
+        all: async <T extends Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T[]> => {
+          const reader = params.length
+            ? await db.connection.runAndReadAll(sql, params as DuckDBValue[])
+            : await db.connection.runAndReadAll(sql)
+          return reader.getRowObjects() as unknown as T[]
+        },
+        run: async (sql: string, ...params: unknown[]): Promise<void> => {
+          if (params.length) await db.connection.run(sql, params as DuckDBValue[])
+          else await db.connection.run(sql)
+        },
+        notify: (loopId: string) => { pendingNotifies.add(loopId) },
+      }
+      const result = await fn(tx)
+      await db.connection.run('COMMIT')
+      for (const loopId of pendingNotifies) notifyLoop(loopId)
+      return result
+    } catch (error) {
+      try {
+        await db.connection.run('ROLLBACK')
+      } catch {
+        // A failed rollback leaves the connection in an unusable transaction
+        // state; discard it so the next call reopens cleanly.
+        discardLoopDb(key)
+      }
+      throw error
     }
   })
-  dbQueues.set(key, task)
-  const release = () => {
-    if (dbQueues.get(key) === task) dbQueues.delete(key)
-  }
+  txQueues.set(key, task)
+  const release = () => { if (txQueues.get(key) === task) txQueues.delete(key) }
   task.then(release, release)
   return task
 }
 
-export function loopsDbPath(dataRoot: string = DATA_ROOT): string {
-  return join(dataRoot, 'novel_loops.duckdb')
-}
-
-export async function openLoopStore(path: string = loopsDbPath()): Promise<LoopStore> {
+async function openLoopDb(key: string): Promise<LoopDb> {
+  const cached = databases.get(key)
+  if (cached) return cached
   // fromCache() uses DuckDB's internal singleton instance cache so that all
   // connections to the same file share a single managed instance. Using
   // DuckDBInstance.create() instead creates independent instances that corrupt
   // each other's block management under concurrent access (crashes with
   // "MarkBlockAsModified called with already freed block id").
-  const instance = await DuckDBInstance.fromCache(path)
-  const connection: DuckDBConnection = await instance.connect()
+  const instance = await DuckDBInstance.fromCache(key)
+  const connection = await instance.connect()
   try {
     await connection.run(`PRAGMA threads=1`)
     for (const statement of SCHEMA.split(';').map((s) => s.trim()).filter(Boolean)) {
@@ -264,6 +317,49 @@ export async function openLoopStore(path: string = loopsDbPath()): Promise<LoopS
     connection.disconnectSync()
     throw error
   }
+  const db: LoopDb = { instance, connection }
+  databases.set(key, db)
+  return db
+}
+
+function discardLoopDb(key: string): void {
+  const db = databases.get(key)
+  if (db) {
+    databases.delete(key)
+    try { db.connection.disconnectSync() } catch { /* ignore */ }
+  }
+}
+
+/**
+ * Close and discard every cached connection. Drains the transaction queues
+ * first so in-flight transactions commit or roll back before the connection is
+ * torn down. Called from server shutdown.
+ */
+export async function closeLoopDbs(): Promise<void> {
+  await Promise.allSettled([...txQueues.values()])
+  for (const [key, db] of databases) {
+    databases.delete(key)
+    try { db.connection.disconnectSync() } catch { /* ignore */ }
+    try { db.instance.closeSync() } catch { /* ignore */ }
+  }
+}
+
+export function loopsDbPath(dataRoot: string = DATA_ROOT): string {
+  return join(dataRoot, 'novel_loops.duckdb')
+}
+
+/**
+ * Open the cached shared connection for `path` and return a `LoopTx` handle.
+ * Statements issued through the returned object run directly on the connection
+ * without a wrapping transaction and are NOT serialized by `withTx`. Use this
+ * only for single-statement reads/writes that do not need multi-statement
+ * atomicity, such as tests seeding data. The connection is pooled and never
+ * closed here; call `closeLoopDbs()` for shutdown.
+ */
+export async function openLoopStore(path: string = loopsDbPath()): Promise<LoopTx & { close(): Promise<void> }> {
+  const key = resolve(path)
+  const db = await openLoopDb(key)
+  const connection = db.connection
   return {
     all: async <T extends Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T[]> => {
       const reader = params.length
@@ -276,59 +372,16 @@ export async function openLoopStore(path: string = loopsDbPath()): Promise<LoopS
       else await connection.run(sql)
     },
     close: async () => {
-      connection.disconnectSync()
+      // Intentionally does not disconnect the shared connection.
     },
   }
-}
-
-/** Open a loop store with the common typed job queries required by services. */
-export async function openLoopStoreSession(path: string = loopsDbPath()): Promise<LoopStoreSession> {
-  const store = await openLoopStore(path)
-
-  return {
-    ...store,
-    async getJob(id) {
-      return getLoopJob(store, id)
-    },
-    async listDueScheduled() {
-      const rows = await store.all<{ id: string }>(
-        `SELECT id FROM loop_jobs
-         WHERE status IN ('scheduled', 'missed') AND next_run_at <= ?
-         ORDER BY next_run_at ASC`,
-        new Date().toISOString(),
-      )
-      const jobs: LoopJob[] = []
-
-      for (const row of rows) {
-        const job = await getLoopJob(store, row.id)
-        if (job) jobs.push(job)
-      }
-
-      return jobs
-    },
-  }
-}
-
-const queues = new Map<string, Promise<unknown>>()
-
-export function withLoopStore<T>(databasePath: string, fn: (store: LoopStore) => Promise<T>): Promise<T> {
-  const key = databasePath
-  const previous = queues.get(key) ?? Promise.resolve()
-  const task = previous.catch(() => undefined).then(async () => {
-    const store = await openLoopStore(databasePath)
-    try { return await fn(store) } finally { await store.close().catch(() => undefined) }
-  })
-  queues.set(key, task)
-  const release = () => { if (queues.get(key) === task) queues.delete(key) }
-  task.then(release, release)
-  return task
 }
 
 // ---------------------------------------------------------------------------
 // Job CRUD + state transitions
 // ---------------------------------------------------------------------------
 
-export async function createLoopJob(store: LoopStore, job: LoopJobInput & { now?: string }): Promise<void> {
+export async function createLoopJob(tx: LoopTx, job: LoopJobInput & { now?: string }): Promise<void> {
   const now = job.now ?? new Date().toISOString()
   const cols = [
     'id', 'workspace_id', 'artifact_path', 'artifact_type', 'status', 'brief', 'fixed', 'open',
@@ -343,22 +396,22 @@ export async function createLoopJob(store: LoopStore, job: LoopJobInput & { now?
     job.sourceHash, job.draftRoot, job.baseSnapshotPath ?? null, job.configJson ?? null,
     JSON.stringify(job.modelRefs ?? {}), now, now,
   ]
-  await store.run(`INSERT INTO loop_jobs (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...values)
+  await tx.run(`INSERT INTO loop_jobs (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...values)
 }
 
-export async function createLoopJobIfArtifactIdle(store: LoopStore, job: LoopJobInput): Promise<boolean> {
-  const active = await store.all<{ id: string }>(
+export async function createLoopJobIfArtifactIdle(tx: LoopTx, job: LoopJobInput): Promise<boolean> {
+  const active = await tx.all<{ id: string }>(
     "SELECT id FROM loop_jobs WHERE workspace_id=? AND artifact_path=? AND status IN ('scheduled','queued','running','needs_input','ready') LIMIT 1",
     job.workspaceId,
     job.artifactPath,
   )
   if (active.length > 0) return false
-  await createLoopJob(store, job)
+  await createLoopJob(tx, job)
   return true
 }
 
-export async function getLoopJob(store: LoopStore, id: string): Promise<LoopJob | null> {
-  const rows = await store.all<{
+export async function getLoopJob(tx: LoopTx, id: string): Promise<LoopJob | null> {
+  const rows = await tx.all<{
   id: string; workspace_id: string; artifact_path: string; artifact_type: string; status: string;
   brief: string; fixed: string; open: string; target_reader: string; round_cap: number;
   schedule_kind: string; cron_expr: string | null; timezone: string; next_run_at: string | null;
@@ -376,7 +429,7 @@ export async function getLoopJob(store: LoopStore, id: string): Promise<LoopJob 
   return jobRowToModel(row)
 }
 
-export async function listLoopJobs(store: LoopStore, filters: {
+export async function listLoopJobs(tx: LoopTx, filters: {
   workspaceId?: string
   status?: LoopStatus | 'any'
   artifactPath?: string
@@ -387,7 +440,7 @@ export async function listLoopJobs(store: LoopStore, filters: {
   if (filters.status && filters.status !== 'any') { where.push(`status = ?`); params.push(filters.status) }
   if (filters.artifactPath) { where.push(`artifact_path = ?`); params.push(filters.artifactPath) }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
-  const rows = await store.all<{
+  const rows = await tx.all<{
     id: string; workspace_id: string; artifact_path: string; artifact_type: string; status: string;
     brief: string; fixed: string; open: string; target_reader: string; round_cap: number;
     schedule_kind: string; cron_expr: string | null; timezone: string; next_run_at: string | null;
@@ -411,8 +464,12 @@ export interface Transition {
   now?: string
 }
 
-/** Conditional transition; returns true if the row was updated from `from`. */
-export async function transitionJob(store: LoopStore, t: Transition): Promise<boolean> {
+/**
+ * Conditional transition; returns true if the row was updated from `from`.
+ * Must be called inside a `withTx` callback so the notify happens after the
+ * transaction commits.
+ */
+export async function transitionJob(tx: LoopTx, t: Transition): Promise<boolean> {
   const fields: string[] = []
   const params: unknown[] = []
   if (t.set) {
@@ -426,16 +483,16 @@ export async function transitionJob(store: LoopStore, t: Transition): Promise<bo
   fields.push(`updated_at = ?`)
   params.push(t.now ?? new Date().toISOString())
   params.push(t.id, t.from)
-  const rows = await store.all<{ id: string }>(
+  const rows = await tx.all<{ id: string }>(
     `UPDATE loop_jobs SET ${fields.join(', ')} WHERE id = ? AND status = ? RETURNING id`,
     ...params,
   )
-  if (rows.length > 0) notifyLoop(t.id)
+  if (rows.length > 0) tx.notify(t.id)
   return rows.length > 0
 }
 
 export async function transitionOwnedJob(
-  store: LoopStore,
+  tx: LoopTx,
   workspaceId: string,
   t: Transition,
 ): Promise<boolean> {
@@ -450,81 +507,78 @@ export async function transitionOwnedJob(
   fields.push('status = ?', 'updated_at = ?')
   params.push(t.to, t.now ?? new Date().toISOString())
   params.push(t.id, workspaceId, t.from)
-  const rows = await store.all<{ id: string }>(
+  const rows = await tx.all<{ id: string }>(
     `UPDATE loop_jobs SET ${fields.join(', ')} WHERE id=? AND workspace_id=? AND status=? RETURNING id`,
     ...params,
   )
-  if (rows.length > 0) notifyLoop(t.id)
+  if (rows.length > 0) tx.notify(t.id)
   return rows.length > 0
 }
 
-export async function claimDueJob(store: LoopStore, at: string, workspaceId?: string): Promise<LoopJob | null> {
+export async function claimDueJob(tx: LoopTx, at: string, workspaceId?: string): Promise<LoopJob | null> {
   const workspaceClause = workspaceId ? ' AND workspace_id = ?' : ''
   const params = workspaceId ? [at, workspaceId] : [at]
-  const rows = await store.all<{ id: string }>(
+  const rows = await tx.all<{ id: string }>(
     `UPDATE loop_jobs SET status = 'queued', updated_at = ? WHERE id = (
       SELECT id FROM loop_jobs WHERE status IN ('scheduled','missed') AND (next_run_at <= ? OR next_run_at IS NULL)${workspaceClause} ORDER BY next_run_at ASC LIMIT 1
     ) AND status IN ('scheduled','missed')${workspaceId ? ' AND workspace_id = ?' : ''} RETURNING id`,
     at, ...params, ...(workspaceId ? [workspaceId] : []),
   )
   if (!rows[0]) return null
-  return getLoopJob(store, rows[0].id)
+  return getLoopJob(tx, rows[0].id)
 }
 
-export async function claimJob(store: LoopStore, id: string, workspaceId: string, at = new Date().toISOString()): Promise<LoopJob | null> {
-  const rows = await store.all<{ id: string }>(
+export async function claimJob(tx: LoopTx, id: string, workspaceId: string, at = new Date().toISOString()): Promise<LoopJob | null> {
+  const rows = await tx.all<{ id: string }>(
     `UPDATE loop_jobs SET status = 'queued', updated_at = ? WHERE id = ? AND workspace_id = ? AND status IN ('scheduled','missed') AND (next_run_at <= ? OR next_run_at IS NULL) RETURNING id`,
     at, id, workspaceId, at,
   )
   if (rows.length === 0) return null
-  return getLoopJob(store, id)
+  return getLoopJob(tx, id)
 }
 
-export async function retryLoopJob(store: LoopStore, id: string, workspaceId: string, expectedStatus: LoopStatus, at: string): Promise<LoopJob | null> {
-  const job = await getLoopJob(store, id)
+export async function retryLoopJob(tx: LoopTx, id: string, workspaceId: string, expectedStatus: LoopStatus, at: string): Promise<LoopJob | null> {
+  const job = await getLoopJob(tx, id)
   if (!job) return null
-  const rows = await store.all<{ id: string }>(
+  const rows = await tx.all<{ id: string }>(
     `UPDATE loop_jobs SET status='queued', finished_at=NULL, stop_reason=NULL, next_run_at=?, updated_at=? WHERE id=? AND workspace_id=? AND status=? RETURNING id`,
     at, at, id, workspaceId, expectedStatus,
   )
   if (rows.length === 0) return null
-  return getLoopJob(store, id)
+  return getLoopJob(tx, id)
 }
 
-const eventQueues = new Map<string, Promise<unknown>>()
-
-export function appendEvent(store: LoopStore, loopId: string, type: string, payload: Record<string, unknown> = {}): Promise<number> {
-  const previous = eventQueues.get(loopId) ?? Promise.resolve()
-  const task = previous.catch(() => undefined).then(async () => {
-  const seqRow = await store.all<{ seq: number }>(
+/**
+ * Append an event row. Must be called inside a `withTx` callback; the seq is
+ * computed, the insert committed, and `notifyLoop` fires after commit. No
+ * separate per-loop queue is needed: `withTx` serializes all writes to the
+ * path.
+ */
+export async function appendEvent(tx: LoopTx, loopId: string, type: string, payload: Record<string, unknown> = {}): Promise<number> {
+  const seqRow = await tx.all<{ seq: number }>(
     `SELECT coalesce(max(seq), 0) AS seq FROM loop_events WHERE loop_id = ?`,
     loopId,
   )
   const seq = (seqRow[0]?.seq ?? 0) + 1
-  await store.run(
+  await tx.run(
     `INSERT INTO loop_events (loop_id, seq, type, payload_json) VALUES (?, ?, ?, ?)`,
     loopId, seq, type, JSON.stringify(payload),
   )
-  notifyLoop(loopId)
+  // Defer the actual emit until after COMMIT via tx.notify, so subscribers
+  // never observe uncommitted state and rolled-back transactions emit nothing.
+  tx.notify(loopId)
   return seq
-  })
-  eventQueues.set(loopId, task)
-  const release = () => {
-    if (eventQueues.get(loopId) === task) eventQueues.delete(loopId)
-  }
-  task.then(release, release)
-  return task
 }
 
-export async function readEvents(store: LoopStore, loopId: string, after = 0): Promise<LoopEvent[]> {
-  const rows = await store.all<{ seq: number; at: string; type: string; payload_json: string }>(
+export async function readEvents(tx: LoopTx, loopId: string, after = 0): Promise<LoopEvent[]> {
+  const rows = await tx.all<{ seq: number; at: string; type: string; payload_json: string }>(
     `SELECT seq, CAST(event_at AS VARCHAR) AS at, type, payload_json FROM loop_events WHERE loop_id = ? AND seq > ? ORDER BY seq ASC`,
     loopId, after,
   )
   return rows.map((r) => ({ seq: r.seq, at: r.at, type: r.type, payload: JSON.parse(r.payload_json) }))
 }
 
-export async function recordAttempt(store: LoopStore, attempt: {
+export async function recordAttempt(tx: LoopTx, attempt: {
   id: string
   loopId: string
   attemptNo: number
@@ -533,7 +587,7 @@ export async function recordAttempt(store: LoopStore, attempt: {
   outcome: string
   error?: string | null
 }): Promise<void> {
-  await store.run(
+  await tx.run(
     `INSERT INTO loop_attempts (id, loop_id, attempt_no, scheduled_for, started_at, ended_at, outcome, error)
      VALUES (?,?,?,?,?,?,?,?)`,
     attempt.id, attempt.loopId, attempt.attemptNo, attempt.scheduledFor ?? null, attempt.startedAt,
@@ -541,7 +595,7 @@ export async function recordAttempt(store: LoopStore, attempt: {
   )
 }
 
-export async function recordSpawn(store: LoopStore, spawn: {
+export async function recordSpawn(tx: LoopTx, spawn: {
   id: string
   loopId: string
   roundId?: string | null
@@ -556,7 +610,7 @@ export async function recordSpawn(store: LoopStore, spawn: {
   endedAt?: string
   error?: string | null
 }): Promise<void> {
-  await store.run(
+  await tx.run(
     `INSERT INTO loop_spawns (id, loop_id, round_id, role, model, endpoint_id, reason, status, input_tokens, output_tokens, started_at, ended_at, error)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     spawn.id, spawn.loopId, spawn.roundId ?? null, spawn.role, spawn.model ?? null, spawn.endpointId ?? null,
@@ -565,7 +619,7 @@ export async function recordSpawn(store: LoopStore, spawn: {
   )
 }
 
-export async function recordFinding(store: LoopStore, finding: {
+export async function recordFinding(tx: LoopTx, finding: {
   id: string
   loopId: string
   roundId?: string | null
@@ -577,7 +631,7 @@ export async function recordFinding(store: LoopStore, finding: {
   consequence?: string
   optionsJson?: string
 }): Promise<void> {
-  await store.run(
+  await tx.run(
     `INSERT INTO loop_findings (id, loop_id, round_id, round_no, source_role, severity, quote, body, consequence, options_json, status)
      VALUES (?,?,?,?,?,?,?,?,?,?, 'open')`,
     finding.id, finding.loopId, finding.roundId ?? null, finding.roundNo, finding.sourceRole,
