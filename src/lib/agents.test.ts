@@ -8,7 +8,17 @@ describe('agent settings', () => {
 
     expect(settings.edit.writer.enabled).toBe(true)
     expect(settings.chat.chat.enabled).toBe(true)
+    expect(settings.loop['loop-writer'].enabled).toBe(true)
     expect(settings.write.prose.enabled).toBe(false)
+  })
+
+  it('normalizes custom model references for loop roles', () => {
+    const settings = normalizeAgentSettings({
+      loop: { 'loop-critic': { enabled: true, model_ref: 'endpoint:reviewer' } },
+    })
+
+    expect(settings.loop['loop-critic'].model_ref).toBe('endpoint:reviewer')
+    expect(settings.loop['loop-reader-sim'].enabled).toBe(true)
   })
 
   it('preserves settings while normalizing temperature and thinking level', () => {

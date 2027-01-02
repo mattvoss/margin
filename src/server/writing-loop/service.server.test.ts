@@ -18,6 +18,7 @@ beforeEach(async () => {
   dbPath = join(root, 'loops.duckdb')
   await mkdir(join(workspaceDir, 'chapters'), { recursive: true })
   await writeFile(join(workspaceDir, 'chapters', '01.md'), '# Chapter\n\nBase paragraph.\n')
+  await writeFile(join(workspaceDir, 'chapters', '02.md'), '# Chapter Two\n\nBase paragraph.\n')
   service = new LoopService({
     workspaceDir,
     workspaceId: 'workspace-test',
@@ -28,7 +29,7 @@ beforeEach(async () => {
   })
 })
 afterEach(async () => {
-  await service.scheduler().stopAll()
+  await service.stopScheduler()
   await rm(root, { recursive: true, force: true })
 })
 
@@ -40,6 +41,44 @@ describe('LoopService', () => {
     expect(scheduled).toBe(true)
     expect(await readFile(join(workspaceDir, '.work', 'loops', job.id, 'base.md'), 'utf8')).toContain('Base paragraph')
     expect(await readFile(join(workspaceDir, '.gitignore'), 'utf8')).toContain('.work/')
+  })
+
+  it('persists per-role model overrides on the loop job', async () => {
+    const { job } = await service.create({
+      artifactPath: 'chapters/01.md',
+      brief: 'Use a dedicated reviewer.',
+      roleModelRefs: { critic: 'endpoint:reviewer' },
+      schedule: { kind: 'once', at: '2027-01-02T00:00:00Z' },
+    })
+
+    expect(job.modelRefs).toEqual({ critic: 'endpoint:reviewer' })
+  })
+
+  it('rejects unsaved editor content before creating any loop artifacts', async () => {
+    await expect(service.create({
+      artifactPath: 'chapters/01.md',
+      brief: 'Start from saved content only.',
+      unsavedChanges: true,
+    })).rejects.toThrow(/save or discard/i)
+    expect(await service.list()).toHaveLength(0)
+  })
+
+
+  it('persists handback data for an initial needs-input pause', async () => {
+    const pausingService = new LoopService({
+      workspaceDir,
+      workspaceId: 'workspace-test',
+      dbPath,
+      llm: async () => ({ text: JSON.stringify({ status: 'needs_input', question: 'Should the reveal remain off-page?', options: ['Yes', 'No'] }) }),
+      modelRef: () => undefined,
+      now: () => new Date('2027-01-01T00:00:00Z'),
+    })
+    const { job } = await pausingService.create({ artifactPath: 'chapters/01.md', brief: 'Clarify the reveal.' })
+    await pausingService.waitForBackgroundRuns()
+
+    expect(await pausingService.get(job.id)).toMatchObject({ status: 'needs_input' })
+    expect(await pausingService.handback(job.id)).toMatchObject({ needsInput: { question: 'Should the reveal remain off-page?' } })
+    await pausingService.stopScheduler()
   })
 
   it('settles an immediate run before the service is closed', async () => {
@@ -77,6 +116,17 @@ describe('LoopService', () => {
     restartedService.scheduler().stopAll()
   })
 
+  it('does not claim a future one-shot early during a periodic due check', async () => {
+    const { job } = await service.create({
+      artifactPath: 'chapters/01.md',
+      brief: 'Future schedule stays scheduled.',
+      schedule: { kind: 'once', at: '2027-01-02T00:00:00Z', timezone: 'UTC' },
+    })
+    await service.processDueScheduled()
+
+    expect((await service.get(job.id))?.status).toBe('scheduled')
+  })
+
   it('converts interrupted running jobs to failed during restart recovery', async () => {
     const { job } = await service.create({
       artifactPath: 'chapters/01.md',
@@ -104,15 +154,93 @@ describe('LoopService', () => {
     await expect(service.create({ artifactPath: 'chapters/01.txt', brief: 'x' })).rejects.toThrow()
   })
 
+  it('rejects symlink artifacts that resolve outside the workspace', async () => {
+    const outside = join(root, 'outside.md')
+    await writeFile(outside, '# Private')
+    const link = join(workspaceDir, 'chapters', 'external.md')
+    await import('node:fs/promises').then(({ symlink }) => symlink(outside, link))
+    await expect(service.create({ artifactPath: 'chapters/external.md', brief: 'Do not read outside workspace.' })).rejects.toThrow()
+  })
+
   it('prevents a second active loop for the same artifact', async () => {
-    await service.create({ artifactPath: 'chapters/01.md', brief: 'first' })
-    await expect(service.create({ artifactPath: 'chapters/01.md', brief: 'second' })).rejects.toThrow(/already exists/)
+    const first = await service.create({ artifactPath: 'chapters/01.md', brief: 'first', schedule: { kind: 'once', at: '2027-01-02T00:00:00Z' } })
+    const second = await service.create({ artifactPath: 'chapters/02.md', brief: 'different artifact', schedule: { kind: 'once', at: '2027-01-03T00:00:00Z' } })
+    expect(second.job.id).not.toBe(first.job.id)
+    await expect(service.create({ artifactPath: 'chapters/01.md', brief: 'second', schedule: { kind: 'once', at: '2027-01-04T00:00:00Z' } })).rejects.toThrow(/already exists/)
+  })
+
+  it('atomically arbitrates concurrent creates for the same artifact', async () => {
+    const scheduledCreate = (brief: string) => service.create({
+      artifactPath: 'chapters/01.md',
+      brief,
+      schedule: { kind: 'once', at: '2027-01-02T00:00:00Z' },
+    })
+    const results = await Promise.allSettled([scheduledCreate('First request.'), scheduledCreate('Concurrent request.')])
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1)
+  })
+
+  it('rejects a loop when the open editor has unsaved content', async () => {
+    await expect(service.create({
+      artifactPath: 'chapters/01.md',
+      brief: 'Must start from the current saved artifact.',
+      unsavedChanges: true,
+    })).rejects.toThrow(/save or discard/i)
   })
 
   it('lists jobs in the service workspace only', async () => {
     const { job } = await service.create({ artifactPath: 'chapters/01.md', brief: 'first' })
     await service.waitForBackgroundRuns()
     expect((await service.list()).map((item) => item.id)).toContain(job.id)
+  })
+
+  it('does not expose a job owned by another workspace through direct lookup', async () => {
+    const otherWorkspace = new LoopService({
+      workspaceDir,
+      workspaceId: 'workspace-other',
+      dbPath,
+      llm: async () => ({ text: 'unused' }),
+      modelRef: () => undefined,
+      now: () => new Date('2027-01-01T00:00:00Z'),
+    })
+    const { job } = await otherWorkspace.create({
+      artifactPath: 'chapters/01.md',
+      brief: 'Private to another workspace.',
+      schedule: { kind: 'once', at: '2027-01-02T00:00:00Z' },
+    })
+
+    expect(await service.get(job.id)).toBeNull()
+    otherWorkspace.scheduler().stopAll()
+  })
+
+  it('does not claim due jobs owned by another workspace during recovery', async () => {
+    const otherWorkspace = new LoopService({
+      workspaceDir,
+      workspaceId: 'workspace-other',
+      dbPath,
+      llm: async () => ({ text: 'unused' }),
+      modelRef: () => undefined,
+      now: () => new Date('2027-01-01T00:00:00Z'),
+    })
+    const { job } = await otherWorkspace.create({
+      artifactPath: 'chapters/01.md',
+      brief: 'Belongs to a different browser workspace.',
+      schedule: { kind: 'once', at: '2027-01-02T00:00:00Z' },
+    })
+    otherWorkspace.scheduler().stopAll()
+    const store = await openLoopStoreSession(dbPath)
+    try {
+      await store.run('UPDATE loop_jobs SET next_run_at=? WHERE id=?', '2026-12-30T23:59:00Z', job.id)
+    } finally {
+      await store.close()
+    }
+
+    await service.startScheduler()
+    await service.waitForBackgroundRuns()
+
+    expect((await otherWorkspace.get(job.id))?.status).toBe('scheduled')
+    otherWorkspace.scheduler().stopAll()
   })
 
   it('serializes append operations so an SSE reader sees active-run events', async () => {
@@ -154,7 +282,14 @@ describe('LoopService', () => {
     expect(stale.merged).toContain('User addition')
     expect(await readFile(join(workspaceDir, 'chapters', '01.md'), 'utf8')).toBe(current)
 
-    const confirmed = await service.confirmAccept(job.id, contentHash(current))
+    const newerSource = `${current}\n\nAnother edit after preview.`
+    await writeFile(join(workspaceDir, 'chapters', '01.md'), newerSource)
+    const retryPreview = await service.confirmAccept(job.id, contentHash(current))
+    expect(retryPreview.status).toBe('stale')
+    expect(retryPreview.merged).toContain('Another edit after preview.')
+    expect(await readFile(join(workspaceDir, 'chapters', '01.md'), 'utf8')).toBe(newerSource)
+
+    const confirmed = await service.confirmAccept(job.id, contentHash(newerSource))
     expect(confirmed.status).toBe('merged')
     expect(await readFile(join(workspaceDir, 'chapters', '01.md'), 'utf8')).toContain('AI revised paragraph')
 

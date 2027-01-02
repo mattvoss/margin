@@ -233,11 +233,14 @@ describe('workspace index exclusions', () => {
     try {
       await mkdir(join(workspaceDir, 'chapters'), { recursive: true })
       await mkdir(join(workspaceDir, 'secrets'), { recursive: true })
+      await mkdir(join(workspaceDir, '.work', 'drafts', 'loop-test'), { recursive: true })
       await writeFile(join(workspaceDir, 'chapters/ch1.md'), 'Chapter one.')
       await writeFile(join(workspaceDir, 'secrets/notes.md'), 'Private notes.')
+      await writeFile(join(workspaceDir, '.work', 'drafts', 'loop-test', 'draft.md'), 'Not indexable.')
       await setRagExclusion({ workspaceDir, path: 'secrets', excluded: true })
       expect(await readRagExclusions(workspaceDir)).toEqual(['secrets'])
       expect(await listIndexableTextFiles(workspaceDir)).toEqual(['chapters/ch1.md'])
+      expect(await listIndexableTextFiles(workspaceDir)).not.toContain('.work/drafts/loop-test/draft.md')
 
       await setRagExclusion({ workspaceDir, path: 'secrets', excluded: false })
       await setRagExclusion({ workspaceDir, path: 'chapters/ch1.md', excluded: true })

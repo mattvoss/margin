@@ -54,6 +54,7 @@ import type { AiLogEntry } from './sessions.server'
 /** One endpoint entry from settings (`endpoints` map). */
 export interface AssistEndpointConfig {
   url?: string
+  base_url?: string
   api_key?: string
   model?: string
   context_window?: number | string

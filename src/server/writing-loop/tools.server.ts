@@ -43,19 +43,21 @@ export function resolveWorkspaceFile(workspaceDir: string, relPath: string): str
   return abs
 }
 
-/** Resolve a path inside this loop's `.work/` tree (drafts and notes both scoped by loopId). */
-export function resolveWorkPath(deps: LoopToolDeps, relWithinWork: string): string {
+/** Resolve a draft or note path under the corresponding directory for this loop. */
+export function resolveWorkPath(deps: LoopToolDeps, area: 'drafts' | 'loops', relPath: string): string {
   const base = resolve(deps.workspaceDir, '.work')
-  const abs = resolve(base, relWithinWork)
-  if (!(abs === base || abs.startsWith(base + '/'))) throw new Error(relError(relWithinWork))
+  const ownedRoot = resolve(base, area, deps.loopId)
+  const abs = resolve(ownedRoot, relPath)
+  if (!(abs.startsWith(ownedRoot + '/') && abs !== ownedRoot)) throw new Error(relError(relPath))
   return abs
 }
 
 export function draftPathFor(deps: LoopToolDeps, relPath: string): string {
-  return resolveWorkPath(deps, join('drafts', deps.loopId, relPath))
+  return resolveWorkPath(deps, 'drafts', relPath)
 }
 
 export interface LoopTools {
+  set_needs_input: Tool
   read_clean: Tool
   read_workspace_file: Tool
   search_workspace: Tool
@@ -80,7 +82,11 @@ export function loopTools(deps: LoopToolDeps): LoopTools {
   }
 
   const writeUnderWork = async (relWithinWork: string, content: string): Promise<string> => {
-    const abs = resolveWorkPath(deps, relWithinWork)
+    const [area, ...segments] = relWithinWork.split('/')
+    if (area !== 'drafts' && area !== 'loops') throw new Error(relError(relWithinWork))
+    const loopId = segments.shift()
+    if (loopId !== deps.loopId) throw new Error(relError(relWithinWork))
+    const abs = resolveWorkPath(deps, area, segments.join('/'))
     await mkdir(dirname(abs), { recursive: true })
     await writeFile(abs, content, 'utf8')
     return abs
@@ -112,6 +118,11 @@ export function loopTools(deps: LoopToolDeps): LoopTools {
   }
 
   return {
+    set_needs_input: tool({
+      description: 'Pause the writing loop for a material author decision. Use this only when the unresolved choice changes confirmed story direction or canon.',
+      inputSchema: z.object({ question: z.string().min(1), options: z.array(z.string()).default([]), blocking: z.boolean().default(true) }),
+      execute: async ({ question, options, blocking }) => ({ status: 'needs_input', question, options, blocking }),
+    }),
     read_clean: tool({
       description: 'Clean copy of a workspace Markdown file for blind reads (strips inline comments; in prose mode also unwraps relative links).',
       inputSchema: z.object({ path: z.string().describe('Workspace-relative path to read and clean.'), mode: z.enum(['prose', 'focus']).default('prose') }),

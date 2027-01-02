@@ -25,6 +25,8 @@ export const Route = createFileRoute('/api/loops')({
           await service.startScheduler()
           const result = await service.create({
             artifactPath: String(body.artifactPath ?? ''),
+            unsavedChanges: body.unsavedChanges === true,
+            artifactType: body.artifactType as never,
             brief: String(body.brief ?? ''),
             fixed: typeof body.fixed === 'string' ? body.fixed : undefined,
             open: typeof body.open === 'string' ? body.open : undefined,

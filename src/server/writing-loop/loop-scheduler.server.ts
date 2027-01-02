@@ -11,7 +11,7 @@ import type { ScheduledTask } from 'node-cron'
 import type { LoopJob } from './loop-store.server'
 
 export interface SchedulerDeps {
-  /** Returns a list of currently scheduled/missed jobs needing a cron task. */
+  /** Returns only scheduled, future jobs needing a cron task. */
   listDueScheduled: () => Promise<LoopJob[]>
   /** Run one fire: claim a due job and execute it. */
   fire: (job: LoopJob, nowIso: string) => Promise<void>
@@ -97,12 +97,25 @@ export class LoopScheduler {
   async start(): Promise<void> {
     const jobs = await this.deps.listDueScheduled()
     for (const job of jobs) {
-      if (job.nextRunAt && new Date(job.nextRunAt).getTime() <= this.deps.nowMs()) {
-        await this.onFire(job)
-      } else {
+      if (!job.nextRunAt || new Date(job.nextRunAt).getTime() > this.deps.nowMs()) {
         this.sync(job)
       }
     }
+    await this.reconcileMissed()
+  }
+
+  async checkDue(): Promise<void> {
+    const jobs = await this.deps.listDueScheduled()
+    const dueJobs = jobs.filter((job) => job.nextRunAt && new Date(job.nextRunAt).getTime() <= this.deps.nowMs())
+    const oldestDue = dueJobs.sort((left, right) => (left.nextRunAt ?? '').localeCompare(right.nextRunAt ?? ''))[0]
+    if (oldestDue) await this.onFire(oldestDue)
+  }
+
+  async reconcileMissed(): Promise<void> {
+    const jobs = await this.deps.listDueScheduled()
+    const dueJobs = jobs.filter((job) => job.nextRunAt && new Date(job.nextRunAt).getTime() <= this.deps.nowMs())
+    const oldestDue = dueJobs.sort((left, right) => (left.nextRunAt ?? '').localeCompare(right.nextRunAt ?? ''))[0]
+    if (oldestDue) await this.onFire(oldestDue)
   }
 
   private register(job: LoopJob): void {
@@ -115,10 +128,6 @@ export class LoopScheduler {
     if (!expr) return
     const handle = this.cron.schedule(expr, () => this.onFire(job), job.timezone)
     this.tasks.set(job.id, handle)
-    // If the scheduled time already passed (e.g. created late), fire shortly.
-    if (job.nextRunAt && new Date(job.nextRunAt).getTime() <= this.deps.nowMs()) {
-      void this.onFire(job)
-    }
   }
 
   scheduleOnce(job: LoopJob, atIso: string): void {
@@ -138,6 +147,10 @@ export class LoopScheduler {
   cancel(id: string): void {
     this.tasks.get(id)?.stop()
     this.tasks.delete(id)
+  }
+
+  hasTask(id: string): boolean {
+    return this.tasks.has(id)
   }
 
   private async onFire(job: LoopJob): Promise<void> {

@@ -4,11 +4,11 @@
  * keeping all logic here testable with a fake model.
  */
 import { readFile, mkdir, writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { WritingLoopEngine, type LoopOutcome } from './engine.server'
 import { createRoleExecutor, type LlmFn } from './agents.server'
 import { loopTools, type LoopToolDeps } from './tools.server'
-import { createLoopFs, contentHash, detectArtifactType } from './context.server'
+import { createLoopFs, contentHash } from './context.server'
 import { loadSimplePrompt } from '../assist.server'
 import type { LoopJob } from './loop-store.server'
 import type { EngineDeps } from './engine.server'
@@ -75,7 +75,7 @@ export class LoopRunner {
       workspaceDir: this.deps.workspaceDir,
       loopId: job.id,
       sourceRelPath: job.artifactPath,
-      artifactType: detectArtifactType(job.artifactPath),
+      artifactType: job.artifactType,
       draftText: src.text,
       snapshotText: src.text,
     }
@@ -84,20 +84,20 @@ export class LoopRunner {
       llm: this.deps.llm,
       rolePrompt: (file) => loadSimplePrompt(file, this.deps.promptDir),
       toolsForRole: () => tools as unknown as Record<string, unknown>,
-      modelRef: this.deps.modelRef,
+      modelRef: (role) => job.modelRefs?.[role] || this.deps.modelRef(role),
     })
 
     const engineDeps: EngineDeps = {
       store: this.deps.store,
       fs,
       executor,
-      brief: parseBrief(job),
+      brief: { ...parseBrief(job), ...resumeBrief(job) },
       roundCap: job.roundCap,
-      artifactType: detectArtifactType(job.artifactPath),
+      artifactType: job.artifactType,
       sourceRelPath: job.artifactPath,
       nowIso: () => new Date().toISOString(),
       onHandback: async (handback) => {
-        await writeHandback(this.deps.workspaceDir, job.id, drafts.get(job.artifactPath), handback)
+        await writeHandback(this.deps.workspaceDir, job.id, drafts.get(job.artifactPath), { ...handback, sourceHash: job.sourceHash, modelRefs: job.modelRefs })
       },
       recordVersion: async (v) => {
         void v
@@ -140,13 +140,33 @@ function parseBrief(job: LoopJob): EngineDeps['brief'] {
   return { fixed, open, targetReader }
 }
 
+function resumeBrief(job: LoopJob): { resumeAnswer?: string } {
+  if (!job.configJson) return {}
+  try {
+    const value: unknown = JSON.parse(job.configJson)
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    const config = value as Record<string, unknown>
+    const resumeAnswer = config.resumeAnswer
+    delete config.resumeAnswer
+    return typeof resumeAnswer === 'string' ? { resumeAnswer } : {}
+  } catch {
+    return {}
+  }
+}
+
 async function writeHandback(workspaceDir: string, loopId: string, draftText: string, handback: import('./schemas').Handback): Promise<void> {
   const dir = resolve(workspaceDir, '.work', 'loops', loopId)
   await mkdir(dir, { recursive: true })
-  await writeFile(resolve(dir, 'handback.json'), JSON.stringify(handback, null, 2), 'utf8')
+  const handbackValue = JSON.parse(JSON.stringify(handback)) as Record<string, unknown>
+  handbackValue.draftPath = `.work/drafts/${loopId}/${handback.artifactPath}`
+  await writeFile(resolve(dir, 'handback.json'), JSON.stringify(handbackValue, null, 2), 'utf8')
   const md = `# Writing Loop Handback\n\n- **Stop reason:** ${handback.stoppingReason}\n- **Rounds:** ${handback.roundsCompleted}\n- **Draft:** ${handback.draftPath}\n\n## Open defects\n${(handback.openDefects ?? []).map((d) => `- ${d.defect}${d.consequence ? ` → ${d.consequence}` : ''}`).join('\n') || '(none)'}\n`
   await writeFile(resolve(dir, 'handback.md'), md, 'utf8')
-  if (draftText) await writeFile(resolve(workspaceDir, '.work', 'drafts', loopId, handback.artifactPath), draftText, 'utf8')
+  if (draftText) {
+    const draftPath = resolve(workspaceDir, '.work', 'drafts', loopId, handback.artifactPath)
+    await mkdir(dirname(draftPath), { recursive: true })
+    await writeFile(draftPath, draftText, 'utf8')
+  }
 }
 
 export type { LoopJob }

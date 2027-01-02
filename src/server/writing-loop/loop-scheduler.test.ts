@@ -108,4 +108,20 @@ describe('LoopScheduler', () => {
     await holder.fn!()
     expect(deps.fire).not.toHaveBeenCalled()
   })
+
+  it('does not run a missed one-shot in the normal due check', async () => {
+    const holder: { fn?: () => void } = {}
+    const adapter = fakeAdapter(holder)
+    const fire = vi.fn()
+    const scheduler = new LoopScheduler({
+      listDueScheduled: async () => [],
+      fire,
+      concurrency: () => 1,
+      nowIso: () => '2027-01-01T00:00:00Z',
+      nowMs: () => new Date('2027-01-01T00:00:00Z').getTime(),
+    }, adapter)
+    await scheduler.start()
+    await scheduler.checkDue()
+    expect(fire).not.toHaveBeenCalled()
+  })
 })

@@ -96,6 +96,8 @@ export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
       // Reader-sim / cold-reader get NO tools (blind). Critics/writers get scoped
       // tools. The blind guarantee is enforced here, not by the model.
       const toolSet = input.blind || input.role === 'character-sim' ? {} : opts.toolsForRole(input.role)
+      const resumeAnswer = typeof input.brief?.resumeAnswer === 'string' ? input.brief.resumeAnswer : ''
+      const briefContent = [`Fixed — preserve:\n${input.brief.fixed}`, `Open — may change:\n${input.brief.open}`, `Target reader:\n${input.brief.targetReader}`].join('\n\n')
       const system = `${brief}\n\n---\n${rolePrompt}`
 
       let payload = ''
@@ -110,11 +112,19 @@ export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
       if (input.findings && input.findings.length) {
         payload += `\n\n--- FINDINGS TO REPAIR ---\n${input.findings.map((f) => `- [${f.severity ?? 'warning'}] ${f.defect}` + (f.consequence ? ` → ${f.consequence}` : '')).join('\n')}`
       }
+      if (resumeAnswer) payload += `\n\n--- AUTHOR DECISION (resume answer) ---\n${resumeAnswer}`
       const messages: ChatMessage[] = [{ role: 'system', content: system }]
+      if (briefContent.trim()) payload = `--- LOOP BRIEF ---\n${briefContent}\n\n${payload}`
       if (payload) messages.push({ role: 'user', content: payload })
 
       const res = await opts.llm({ system, messages, tools: toolSet, signal, model: opts.modelRef(input.role) })
       const text = res.text
+
+      let needsInput = extractNeedsInput(text)
+      if (!needsInput && input.role === 'preflight' && extractJson(text) === null && /\b(?:need|require|must|whether|which|what)\b.{0,120}\b(?:answer|decision|clarif|choose|know|before)\b/i.test(text)) {
+        needsInput = { question: text.trim().slice(0, 1000), options: [], blocking: true }
+      }
+      if (needsInput) return { role: input.role, ok: true, needsInput }
 
       if (input.role === 'writer') {
         // Writer may emit prose then a JSON block, or just prose. If a JSON
@@ -153,5 +163,20 @@ export function createRoleExecutor(opts: ExecutorOptions): RoleExecutor {
         report: { role: input.role, blind: input.blind, summary: text.trim().slice(0, 500), findings: [] },
       }
     },
+  }
+}
+
+function extractNeedsInput(text: string): { question: string; options: string[]; blocking: boolean } | undefined {
+  const value = extractJson(text)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const result = value as Record<string, unknown>
+  const candidate = result.needsInput ?? (result.status === 'needs_input' ? result : undefined)
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return undefined
+  const pause = candidate as Record<string, unknown>
+  if (typeof pause.question !== 'string' || !pause.question.trim()) return undefined
+  return {
+    question: pause.question,
+    options: Array.isArray(pause.options) ? pause.options.filter((option): option is string => typeof option === 'string') : [],
+    blocking: pause.blocking !== false,
   }
 }

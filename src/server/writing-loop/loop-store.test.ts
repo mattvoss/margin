@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import {
   withLoopStore,
   createLoopJob,
+  createLoopJobIfArtifactIdle,
   getLoopJob,
   listLoopJobs,
   transitionJob,
@@ -81,6 +82,32 @@ describe('loop-store', () => {
       // not claimed again
       const again = await claimDueJob(store, new Date().toISOString())
       expect(again).toBeNull()
+    })
+  })
+
+  it('does not claim a due job belonging to another workspace', async () => {
+    await withLoopStore(dbPath, async (store) => {
+      await createLoopJob(store, {
+        ...baseJob,
+        id: 'other-workspace',
+        workspaceId: 'ws2',
+        scheduleKind: 'once',
+        nextRunAt: new Date(Date.now() - 1000).toISOString(),
+      })
+
+      const claimed = await claimDueJob(store, new Date().toISOString(), 'ws1')
+
+      expect(claimed).toBeNull()
+      expect(await getLoopJob(store, 'other-workspace')).toMatchObject({ status: 'scheduled' })
+    })
+  })
+
+  it('serially arbitrates active creates for the same artifact', async () => {
+    const create = (id: string) => withLoopStore(dbPath, (store) => createLoopJobIfArtifactIdle(store, { ...baseJob, id }))
+    const results = await Promise.all([create('active-one'), create('active-two')])
+    expect(results.filter(Boolean)).toHaveLength(1)
+    await withLoopStore(dbPath, async (store) => {
+      expect(await listLoopJobs(store, { workspaceId: 'ws1', artifactPath: baseJob.artifactPath })).toHaveLength(1)
     })
   })
 

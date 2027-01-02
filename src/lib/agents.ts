@@ -1,4 +1,4 @@
-export type AgentMode = 'write' | 'edit' | 'chat'
+export type AgentMode = 'write' | 'edit' | 'chat' | 'loop'
 export type ThinkingLevel = 'low' | 'medium' | 'high'
 
 export interface AgentSettings {
@@ -35,6 +35,12 @@ export const AGENT_DEFINITIONS: readonly AgentDefinition[] = [
   { id: 'planner', label: 'Edit Planner', description: 'Chooses context, asks material clarifying questions, and refines the edit request.', promptFile: 'simple-planner.md' },
   { id: 'writer', label: 'Editor', description: 'Asks about material ambiguity when needed and writes the replacement passage.', promptFile: 'simple-writer.md', required: true },
   { id: 'chat', label: 'Chat', description: 'Answers, asks useful clarifying questions, and converses without editing.', promptFile: 'simple-chat.md', required: true },
+  { id: 'loop-writer', label: 'Loop Writer', description: 'Drafts and revises in the hidden loop draft tree.' },
+  { id: 'loop-critic', label: 'Loop Critic', description: 'Reviews full draft, intent, style, and relevant canon.' },
+  { id: 'loop-reader-sim', label: 'Blind Reader', description: 'Reads clean prose without plans, notes, or workspace tools.' },
+  { id: 'loop-character-sim', label: 'Character Simulator', description: 'Checks POV-limited character motive and knowledge.' },
+  { id: 'loop-cold-reader', label: 'Cold Reader', description: 'Checks nonfiction comprehension for the target reader.' },
+  { id: 'loop-preflight', label: 'Loop Pre-flight', description: 'Checks outline/reader-job prerequisites before drafting.' },
 ]
 
 const DEFAULTS: Record<AgentMode, Record<string, Omit<AgentSettings, 'endpoint_id' | 'model'>>> = {
@@ -56,6 +62,14 @@ const DEFAULTS: Record<AgentMode, Record<string, Omit<AgentSettings, 'endpoint_i
   chat: {
     chat: { enabled: true, thinking_enabled: true, thinking_level: 'medium', temperature: 0.7 },
   },
+  loop: {
+    'loop-writer': { enabled: true, thinking_enabled: true, thinking_level: 'high', temperature: 0.7 },
+    'loop-critic': { enabled: true, thinking_enabled: true, thinking_level: 'high', temperature: 0.25 },
+    'loop-reader-sim': { enabled: true, thinking_enabled: true, thinking_level: 'medium', temperature: 0.55 },
+    'loop-character-sim': { enabled: true, thinking_enabled: true, thinking_level: 'medium', temperature: 0.4 },
+    'loop-cold-reader': { enabled: true, thinking_enabled: true, thinking_level: 'medium', temperature: 0.4 },
+    'loop-preflight': { enabled: true, thinking_enabled: true, thinking_level: 'medium', temperature: 0.3 },
+  },
 }
 
 export function defaultAgentSettings(): AgentSettingsByMode {
@@ -65,7 +79,7 @@ export function defaultAgentSettings(): AgentSettingsByMode {
   ])) as AgentSettingsByMode
 }
 
-const AGENT_MODES: AgentMode[] = ['write', 'edit', 'chat']
+const AGENT_MODES: AgentMode[] = ['write', 'edit', 'chat', 'loop']
 
 /** Defaults for an agent enabled in a mode where it is not a built-in default. */
 const FALLBACK_AGENT_DEFAULT: Omit<AgentSettings, 'endpoint_id' | 'model'> = {

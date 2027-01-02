@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => ({
     create: vi.fn(),
     list: vi.fn(),
     get: vi.fn(),
+    previewAccept: vi.fn(),
+    handback: vi.fn(),
+    confirmAccept: vi.fn(),
     cancel: vi.fn(),
     acceptCurrent: vi.fn(),
     reject: vi.fn(),
@@ -30,6 +33,7 @@ import { Route as DraftRoute } from '../../routes/api.loops.$id.draft'
 import { Route as CancelRoute } from '../../routes/api.loops.$id.cancel'
 import { Route as ResumeRoute } from '../../routes/api.loops.$id.resume'
 import { Route as AcceptRoute } from '../../routes/api.loops.$id.accept'
+import { Route as ConfirmAcceptRoute } from '../../routes/api.loops.$id.accept.confirm'
 import { Route as RejectRoute } from '../../routes/api.loops.$id.reject'
 
 type Handler = (context: never) => Promise<Response>
@@ -91,10 +95,11 @@ describe('Writing Loop routes', () => {
 
   it('returns job detail and draft; missing jobs return 404', async () => {
     mocks.service.get.mockResolvedValue({ id: 'loop-a' })
+    mocks.service.handback.mockResolvedValue(null)
     mocks.service.draft.mockResolvedValue({ content: 'draft' })
     const response = await handlers(LoopRoute).GET(context(request('loops/loop-a'), { id: 'loop-a' }))
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ job: { id: 'loop-a' }, draft: { content: 'draft' } })
+    expect(await response.json()).toEqual({ job: { id: 'loop-a' }, draft: { content: 'draft' }, handback: null })
 
     mocks.service.get.mockResolvedValue(null)
     const missing = await handlers(LoopRoute).GET(context(request('loops/missing'), { id: 'missing' }))
@@ -138,6 +143,16 @@ describe('Writing Loop routes', () => {
     const response = await handlers(AcceptRoute).POST(context(request('loops/loop-a/accept', 'POST', {}), { id: 'loop-a' }))
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ requiresResolution: true, conflicts: 1 })
+  })
+
+  it('forwards the displayed current-source hash to explicit stale confirmation', async () => {
+    mocks.service.confirmAccept.mockResolvedValue({ status: 'merged', merged: 'accepted', conflicts: 0, hunks: [] })
+    const response = await handlers(ConfirmAcceptRoute).POST(context(request('loops/loop-a/accept/confirm', 'POST', {
+      expectedCurrentHash: 'shown-hash',
+    }), { id: 'loop-a' }))
+
+    expect(response.status).toBe(200)
+    expect(mocks.service.confirmAccept).toHaveBeenCalledWith('loop-a', 'shown-hash')
   })
 
   it('returns 404 when a draft is absent', async () => {

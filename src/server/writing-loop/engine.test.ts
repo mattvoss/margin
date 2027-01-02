@@ -142,6 +142,10 @@ describe('WritingLoopEngine', () => {
     const outcome = await engine.run('loop-1')
     expect(outcome.stoppingReason).toBe('needs_input')
     expect(deps.store.transitionJob).toHaveBeenCalledWith(expect.objectContaining({ to: 'needs_input' }))
+    expect(deps.onHandback).toHaveBeenCalledWith(expect.objectContaining({
+      stoppingReason: 'needs_input',
+      needsInput: expect.objectContaining({ question: 'Which path?' }),
+    }))
   })
 
   it('cold-redrafts on no_improvement when a round remains, then stops', async () => {

@@ -11,15 +11,26 @@ const services = new Map<string, LoopService>()
 
 export async function createEndpointLlm(settings: Awaited<ReturnType<typeof requestSettings>>): Promise<LlmFn> {
   const base = resolveSimpleAssistClientConfig(settings)
-  if (!base.model || !base.baseUrl) throw new Error('Configure an active endpoint before starting a writing loop.')
   const endpointId = settings.active_endpoint ?? 'active'
   const endpoint = (settings.endpoints ?? {})[endpointId]
   return async ({ system, messages, tools, signal, model }) => {
+    const overrideEndpointId = model?.startsWith('endpoint:') ? model.slice('endpoint:'.length) : null
+    const overrideEndpoint = overrideEndpointId ? (settings.endpoints ?? {})[overrideEndpointId] : undefined
+    if (overrideEndpointId && !overrideEndpoint) throw new Error(`Writing loop endpoint "${overrideEndpointId}" is not configured.`)
+    if (model?.startsWith('harness:')) throw new Error('Writing loops require an AI SDK model endpoint; CLI harnesses are not supported.')
+    if (!overrideEndpoint && (!base.model || !base.baseUrl)) throw new Error('Configure an active endpoint before starting a writing loop.')
+    const selectedEndpoint = overrideEndpoint ?? endpoint
+    let selectedModel = base.model!
+    if (overrideEndpoint) {
+      selectedModel = overrideEndpoint.model || base.model!
+    } else if (model && model !== 'default' && !model.startsWith('harness:')) {
+      selectedModel = model
+    }
     const configured = createAssistAgentModel({
-      model: model?.trim() || base.model!,
-      baseUrl: base.baseUrl!,
-      apiKey: base.apiKey ?? endpoint?.api_key,
-      providerName: base.providerName ?? endpoint?.provider_name,
+      model: selectedModel,
+      baseUrl: selectedEndpoint?.url ?? selectedEndpoint?.base_url ?? base.baseUrl!,
+      apiKey: selectedEndpoint?.api_key ?? base.apiKey ?? undefined,
+      providerName: selectedEndpoint?.provider_name ?? base.providerName,
     })
     const result = await generateText({
       model: configured,
@@ -37,11 +48,17 @@ export async function createEndpointLlm(settings: Awaited<ReturnType<typeof requ
 export async function loopServiceForRequest(request: Request, body?: Record<string, unknown>): Promise<LoopService> {
   const settings = await requestSettings(request, body)
   const workspaceDir = await requestWorkspaceDir(request, body)
-  const cacheKey = `${workspaceDir}:${settings.active_endpoint ?? ''}`
+  const runtimeEndpoints = settings.endpoints && typeof settings.endpoints === 'object'
+    ? Object.fromEntries(Object.entries(settings.endpoints).map(([key, value]) => [key, value && typeof value === 'object' ? { ...value } : value]))
+    : {}
+  const loopAgentRefs = settings.agents && typeof settings.agents === 'object'
+    ? (settings.agents as Record<string, unknown>).loop ?? {}
+    : {}
+  const cacheKey = `${workspaceDir}:${JSON.stringify({ activeEndpoint: settings.active_endpoint, endpoints: runtimeEndpoints, agents: loopAgentRefs })}`
   const cached = services.get(cacheKey)
   if (cached) return cached
 
-  const llm = await createEndpointLlm(settings)
+  const llm = await createEndpointLlm({ ...settings, endpoints: runtimeEndpoints })
 
   const service = new LoopService({
     workspaceDir,
@@ -49,8 +66,16 @@ export async function loopServiceForRequest(request: Request, body?: Record<stri
     llm,
     promptDir: undefined,
     modelRef: (role) => {
-      const refs = ((settings as Record<string, unknown>).writing_loop_models ?? {}) as Record<string, string>
-      return refs[role] || undefined
+      const roleId = `loop-${role}`
+      const agents = settings.agents && typeof settings.agents === 'object'
+        ? settings.agents as Record<string, Record<string, { model_ref?: string; model?: string }>>
+        : {}
+      const config = agents.loop?.[roleId]
+      const configuredRef = config?.model_ref || config?.model
+      const legacyRefs = loopAgentRefs && typeof loopAgentRefs === 'object' ? loopAgentRefs as Record<string, string> : {}
+      const modelRef = configuredRef || legacyRefs[role]
+      if (!modelRef || modelRef === 'default') return undefined
+      return modelRef
     },
   })
   services.set(cacheKey, service)

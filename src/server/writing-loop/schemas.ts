@@ -37,6 +37,9 @@ export const HandbackSchema = z.object({
   artifactPath: z.string(),
   artifactType: z.string(),
   draftPath: z.string(),
+  sourceHash: z.string().optional(),
+  modelRefs: z.record(z.string(), z.string()).optional(),
+  handbackAt: z.string().optional(),
   stoppingReason: z.enum(['taste_only', 'round_cap', 'no_improvement', 'author_decision', 'cancelled', 'error', 'needs_input']),
   roundsCompleted: z.number().int().nonnegative(),
   coverage: z
@@ -53,6 +56,7 @@ export const HandbackSchema = z.object({
   authorDecisions: z
     .array(z.object({ question: z.string(), options: z.array(z.string()) }))
     .optional(),
+  needsInput: z.object({ question: z.string(), options: z.array(z.string()).default([]), blocking: z.boolean().default(true) }).optional(),
   proposedCanonUpdates: z.array(z.object({ path: z.string(), change: z.string() })).optional(),
   proposedNotes: z.array(z.object({ path: z.string(), content: z.string() })).optional(),
   proposedKbMetricUpdates: z.array(z.object({ path: z.string(), change: z.string() })).optional(),

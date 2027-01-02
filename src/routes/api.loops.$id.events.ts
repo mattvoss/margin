@@ -9,7 +9,8 @@ export const Route = createFileRoute('/api/loops/$id/events')({
         try {
           const service = await loopServiceForRequest(request)
           await service.startScheduler()
-          const after = Number(new URL(request.url).searchParams.get('after') ?? 0)
+          const afterParam = Number(new URL(request.url).searchParams.get('after') ?? 0)
+          const after = Number.isSafeInteger(afterParam) && afterParam > 0 ? afterParam : 0
           const encoder = new TextEncoder()
           let closed = false
           let timer: ReturnType<typeof setInterval> | undefined
@@ -28,7 +29,7 @@ export const Route = createFileRoute('/api/loops/$id/events')({
                     send(event)
                   }
                 } catch (error) {
-                  send({ status: 'error', message: errMsg(error) })
+                  send(`event: error\ndata: ${JSON.stringify({ message: errMsg(error) })}\n\n`)
                   close()
                 }
               }

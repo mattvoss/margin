@@ -194,8 +194,8 @@ CREATE INDEX IF NOT EXISTS idx_events_loop ON loop_events(loop_id, seq);
 CREATE INDEX IF NOT EXISTS idx_spawn_role ON loop_spawns(loop_id, role);`
 
 const MIGRATIONS: Array<{ version: number; sql: string }> = [
-  // Version 1 is the initial schema defined in SCHEMA above; there are no
-  // subsequent migrations yet. Future schema changes append entries here.
+  // Keep each release migration idempotent for databases that have already
+  // advanced further via SCHEMA's CREATE IF NOT EXISTS statements.
   { version: 1, sql: '' },
   { version: 2, sql: 'ALTER TABLE loop_jobs ADD COLUMN IF NOT EXISTS base_snapshot_path VARCHAR' },
 ]
@@ -212,7 +212,6 @@ export interface LoopStoreSession extends LoopStore {
 }
 
 const dbQueues = new Map<string, Promise<unknown>>()
-
 /** Serialize complete store sessions by database path. */
 export async function withLoopStoreSession<T>(path: string, operation: (store: LoopStoreSession) => Promise<T>): Promise<T> {
   const key = resolve(path)
@@ -338,10 +337,18 @@ export async function createLoopJob(store: LoopStore, job: LoopJobInput & { now?
     job.sourceHash, job.draftRoot, job.baseSnapshotPath ?? null, job.configJson ?? null,
     JSON.stringify(job.modelRefs ?? {}), now, now,
   ]
-  await store.run(
-    `INSERT INTO loop_jobs (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
-    ...values,
+  await store.run(`INSERT INTO loop_jobs (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...values)
+}
+
+export async function createLoopJobIfArtifactIdle(store: LoopStore, job: LoopJobInput): Promise<boolean> {
+  const active = await store.all<{ id: string }>(
+    "SELECT id FROM loop_jobs WHERE workspace_id=? AND artifact_path=? AND status IN ('scheduled','queued','running','needs_input','ready') LIMIT 1",
+    job.workspaceId,
+    job.artifactPath,
   )
+  if (active.length > 0) return false
+  await createLoopJob(store, job)
+  return true
 }
 
 export async function getLoopJob(store: LoopStore, id: string): Promise<LoopJob | null> {
@@ -410,18 +417,59 @@ export async function transitionJob(store: LoopStore, t: Transition): Promise<bo
   return rows.length > 0
 }
 
-export async function claimDueJob(store: LoopStore, at: string): Promise<LoopJob | null> {
+export async function transitionOwnedJob(
+  store: LoopStore,
+  workspaceId: string,
+  t: Transition,
+): Promise<boolean> {
+  const fields: string[] = []
+  const params: unknown[] = []
+  if (t.set) {
+    for (const [key, value] of Object.entries(t.set)) {
+      fields.push(`${key.replace(/[A-Z]/g, (character) => `_${character.toLowerCase()}`)} = ?`)
+      params.push(value)
+    }
+  }
+  fields.push('status = ?', 'updated_at = ?')
+  params.push(t.to, t.now ?? new Date().toISOString())
+  params.push(t.id, workspaceId, t.from)
   const rows = await store.all<{ id: string }>(
-    `SELECT id FROM loop_jobs WHERE status IN ('scheduled','missed') AND (next_run_at <= ? OR next_run_at IS NULL) ORDER BY next_run_at ASC LIMIT 1`,
-    at,
+    `UPDATE loop_jobs SET ${fields.join(', ')} WHERE id=? AND workspace_id=? AND status=? RETURNING id`,
+    ...params,
   )
-  if (!rows.length) return null
-  const id = rows[0].id
-  const updated = await store.all<{ id: string }>(
-    `UPDATE loop_jobs SET status = 'queued', updated_at = ? WHERE id = ? AND status IN ('scheduled','missed') RETURNING id`,
-    at, id,
+  return rows.length > 0
+}
+
+export async function claimDueJob(store: LoopStore, at: string, workspaceId?: string): Promise<LoopJob | null> {
+  const workspaceClause = workspaceId ? ' AND workspace_id = ?' : ''
+  const params = workspaceId ? [at, workspaceId] : [at]
+  const rows = await store.all<{ id: string }>(
+    `UPDATE loop_jobs SET status = 'queued', updated_at = ? WHERE id = (
+      SELECT id FROM loop_jobs WHERE status IN ('scheduled','missed') AND (next_run_at <= ? OR next_run_at IS NULL)${workspaceClause} ORDER BY next_run_at ASC LIMIT 1
+    ) AND status IN ('scheduled','missed')${workspaceId ? ' AND workspace_id = ?' : ''} RETURNING id`,
+    at, ...params, ...(workspaceId ? [workspaceId] : []),
   )
-  if (!updated.length) return null
+  if (!rows[0]) return null
+  return getLoopJob(store, rows[0].id)
+}
+
+export async function claimJob(store: LoopStore, id: string, workspaceId: string, at = new Date().toISOString()): Promise<LoopJob | null> {
+  const rows = await store.all<{ id: string }>(
+    `UPDATE loop_jobs SET status = 'queued', updated_at = ? WHERE id = ? AND workspace_id = ? AND status IN ('scheduled','missed') AND (next_run_at <= ? OR next_run_at IS NULL) RETURNING id`,
+    at, id, workspaceId, at,
+  )
+  if (rows.length === 0) return null
+  return getLoopJob(store, id)
+}
+
+export async function retryLoopJob(store: LoopStore, id: string, workspaceId: string, expectedStatus: LoopStatus, at: string): Promise<LoopJob | null> {
+  const job = await getLoopJob(store, id)
+  if (!job) return null
+  const rows = await store.all<{ id: string }>(
+    `UPDATE loop_jobs SET status='queued', finished_at=NULL, stop_reason=NULL, next_run_at=?, updated_at=? WHERE id=? AND workspace_id=? AND status=? RETURNING id`,
+    at, at, id, workspaceId, expectedStatus,
+  )
+  if (rows.length === 0) return null
   return getLoopJob(store, id)
 }
 

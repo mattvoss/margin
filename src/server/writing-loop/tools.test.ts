@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loopTools, draftPathFor, resolveWorkPath } from './tools.server'
@@ -38,8 +39,21 @@ describe('loopTools', () => {
     await expect(tools.write_draft.execute?.({ path: '../../../etc/evil', content: 'x' }, {} as never)).rejects.toThrow()
   })
 
+  it('prevents one loop from reading or writing another loop draft subtree', async () => {
+    const workspaceDir = await mkdtemp(join(tmpdir(), 'margin-loop-tools-ownership-'))
+    const foreignDraft = join(workspaceDir, '.work', 'drafts', 'loop-other', 'chapters', 'chapter.md')
+    await mkdir(dirname(foreignDraft), { recursive: true })
+    await writeFile(foreignDraft, 'private draft')
+    const tools = loopTools({ ...deps(), workspaceDir, loopId: 'loop-current' })
+
+    await expect(tools.read_draft.execute?.({ path: '../loop-other/chapters/chapter.md' }, {} as never)).rejects.toThrow()
+    await expect(tools.write_draft.execute?.({ path: '../loop-other/chapters/chapter.md', content: 'tamper' }, {} as never)).rejects.toThrow()
+    expect(await readFile(foreignDraft, 'utf8')).toBe('private draft')
+    await rm(workspaceDir, { recursive: true, force: true })
+  })
+
   it('resolveWorkPath blocks escapes outside .work', () => {
-    expect(() => resolveWorkPath(deps(), '../../../etc/evil')).toThrow()
+    expect(() => resolveWorkPath(deps(), 'drafts', '../../../etc/evil')).toThrow()
     expect(draftPathFor(deps(), 'ch01.md')).toMatch(/\.work\/drafts\/abc\/ch01\.md$/)
   })
 })

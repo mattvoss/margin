@@ -76,4 +76,69 @@ describe('agents.server integration', () => {
     expect(deps.onHandback).toHaveBeenCalled()
     expect(deps.store.recordFinding).not.toHaveBeenCalled() // no findings
   })
+
+  it('does not expose workspace tools to a blind reader and strips comments from its draft payload', async () => {
+    const executorInput: { tools?: Record<string, unknown>; messages?: Array<{ content: string }> } = {}
+    const executor = createRoleExecutor({
+      llm: async (input) => {
+        executorInput.tools = input.tools
+        executorInput.messages = input.messages
+        return { text: JSON.stringify({ role: 'reader-sim', blind: true, findings: [] }) }
+      },
+      rolePrompt: async () => 'blind role',
+      toolsForRole: () => ({ read_workspace_file: { description: 'must not leak to blind role' } }),
+      modelRef: () => undefined,
+    })
+    await executor.run({
+      role: 'reader-sim',
+      artifactType: 'chapter',
+      brief: { fixed: '', open: '', targetReader: '' },
+      snapshot: { path: '.work/snap.md', hash: 'h', text: '<!-- hidden -->\nA scene with [the gate](../kb/gate.md).' },
+      blind: true,
+    })
+    expect(executorInput.tools).toEqual({})
+    const userContent = executorInput.messages?.at(-1)?.content ?? ''
+    expect(userContent).not.toContain('hidden')
+    expect(userContent).not.toContain('../kb/gate.md')
+    expect(userContent).toContain('the gate')
+  })
+
+  it('returns a persisted needs-input pause when an agent emits a decision payload', async () => {
+    let promptMessages: Array<{ content: string }> = []
+    let shouldPause = true
+    const executor = createRoleExecutor({
+      llm: async ({ messages }) => {
+        promptMessages = messages
+        return shouldPause
+          ? { text: JSON.stringify({ status: 'needs_input', question: 'Keep the ending ambiguous?', options: ['Yes', 'No'], blocking: true }) }
+          : { text: 'Revised draft.' }
+      },
+      rolePrompt: async () => 'writer role',
+      toolsForRole: () => ({}),
+      modelRef: () => undefined,
+    })
+    const result = await executor.run({ role: 'writer', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'draft', blind: false })
+    expect(result.needsInput).toEqual({ question: 'Keep the ending ambiguous?', options: ['Yes', 'No'], blocking: true })
+    shouldPause = false
+    await executor.run({
+      role: 'writer',
+      artifactType: 'chapter',
+      brief: { fixed: '', open: '', targetReader: '', resumeAnswer: 'Keep it ambiguous.' },
+      draftText: 'draft',
+      blind: false,
+    })
+    expect(promptMessages.at(-1)?.content).toContain('Keep it ambiguous.')
+  })
+
+  it('turns an unstructured blocking preflight question into a needs-input result', async () => {
+    const executor = createRoleExecutor({
+      llm: async () => ({ text: 'I need to know whether the scene ends with the betrayal before I can draft it.' }),
+      rolePrompt: async () => 'preflight',
+      toolsForRole: () => ({}),
+      modelRef: () => undefined,
+    })
+    const result = await executor.run({ role: 'preflight', artifactType: 'chapter', brief: { fixed: '', open: '', targetReader: '' }, draftText: 'Draft source.', blind: false })
+
+    expect(result.needsInput?.question).toContain('betrayal')
+  })
 })
