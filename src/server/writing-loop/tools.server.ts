@@ -14,6 +14,7 @@ import { cleanRead } from '../../lib/skills/cleanRead'
 import { listComments, addComment, replyComment, setStatus } from '../../lib/skills/marginComments'
 import { extractProseText } from '../../lib/skills/aiCheck'
 import { styleStats } from '../../lib/skills/styleStats'
+import { createSearchRagTool, type RagToolContext } from '../rag-tool.server'
 import type { ArtifactType } from './types'
 
 const MAX_FILE_BYTES = 2_000_000
@@ -26,6 +27,10 @@ export interface LoopToolDeps {
   artifactType: ArtifactType
   draftText: string
   snapshotText?: string
+  /** RAG context backing `search_workspace_memory`. The tool is only registered
+   * when this is present, so callers that supply it must also ensure the writer
+   * role is the only consumer. */
+  rag?: RagToolContext
 }
 
 function relError(path: string): string {
@@ -74,6 +79,7 @@ export interface LoopTools {
   write_work_note: Tool
   style_stats: Tool
   ai_check: Tool
+  search_workspace_memory?: Tool
 }
 
 export function loopTools(deps: LoopToolDeps): LoopTools {
@@ -280,4 +286,14 @@ export function loopTools(deps: LoopToolDeps): LoopTools {
       execute: async ({ text }) => ({ result: extractProseText(text) }),
     }),
   }
+}
+
+/** The full set of loop tools, with the temporal search tool registered only
+ * when a RAG context was supplied and RAG is enabled. Role scoping (writer only)
+ * is enforced by the caller via `toolsForRole`; this function only controls
+ * presence. */
+export function loopToolsWithRag(deps: LoopToolDeps): Record<string, unknown> {
+  const tools = loopTools(deps)
+  if (!deps.rag || !deps.rag.config.enabled) return tools as unknown as Record<string, unknown>
+  return { ...(tools as unknown as Record<string, unknown>), search_workspace_memory: createSearchRagTool(deps.rag, deps.rag.plannerEndpoint ?? undefined) }
 }

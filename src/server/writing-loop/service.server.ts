@@ -7,6 +7,8 @@ import { resolveWorkspacePath } from '../storage.server'
 import { mergeDraftIntoSource, applyAccept, contentHash } from './accept.server'
 import { detectArtifactType } from './context.server'
 import { dateTimeToCron, LoopScheduler } from './loop-scheduler.server'
+import type { RagConfig } from '../rag-config.server'
+import type { RagQueryPlannerEndpoint } from '../rag-search-agent.server'
 import {
   appendEvent,
   claimJob,
@@ -68,6 +70,11 @@ export interface LoopServiceDeps {
   llm: LlmFn
   modelRef(role: string): string | undefined
   promptDir?: string
+  /**
+   * RAG context exposed to the writer as `search_workspace_memory`.
+   * Optional; when absent, the writer does not receive the temporal search tool.
+   */
+  rag?: { config: RagConfig; plannerEndpoint?: RagQueryPlannerEndpoint } | undefined
   now?: () => Date
 }
 
@@ -664,6 +671,7 @@ export class LoopService {
       modelRef: this.deps.modelRef,
       promptDir: this.deps.promptDir,
       store,
+      rag: this.deps.rag,
     })
   }
 }

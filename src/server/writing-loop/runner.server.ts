@@ -7,8 +7,11 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { WritingLoopEngine, type LoopOutcome } from './engine.server'
 import { createRoleExecutor, type LlmFn } from './agents.server'
-import { loopTools, type LoopToolDeps } from './tools.server'
+import { loopToolsWithRag, type LoopToolDeps } from './tools.server'
 import { createLoopFs, contentHash } from './context.server'
+import { currentChapterNumber } from '../rag-index.server'
+import type { RagQueryPlannerEndpoint } from '../rag-search-agent.server'
+import type { RagToolContext } from '../rag-tool.server'
 import { loadSimplePrompt } from '../assist.server'
 import type { LoopJob } from './loop-store.server'
 import type { EngineDeps } from './engine.server'
@@ -20,6 +23,11 @@ export interface RunnerDeps {
   llm: LlmFn
   modelRef(role: string): string | undefined
   store: EngineDeps['store']
+  /**
+   * RAG context exposed to the writer as `search_workspace_memory`.
+   * Optional; the loop only builds it for chapter artifacts when RAG is enabled.
+   */
+  rag?: { config: RagConfig; plannerEndpoint?: RagQueryPlannerEndpoint } | undefined
 }
 
 /** In-memory draft holder so the engine and tools see the same version. */
@@ -51,6 +59,32 @@ async function loadSource(workspaceDir: string, relPath: string): Promise<{ text
   return { text, hash: contentHash(text) }
 }
 
+/** Build the critic/tool set without the temporal search tool. The writer keeps
+ * it; reviewer and blind roles do not see workspace-search memory. */
+function stripRagTools(tools: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(tools)) {
+    if (key === 'search_workspace_memory') continue
+    out[key] = value
+  }
+  return out
+}
+
+/** Build the RAG context for a chapter artifact, or `undefined` for non-chapter
+ * artifacts or when RAG is disabled. The chapter anchor is derived from the
+ * document being processed, never the editor's active file. */
+export function buildRagContext(deps: RunnerDeps, job: LoopJob, source: { text: string }): RagToolContext | undefined {
+  if (!deps.rag || job.artifactType !== 'chapter') return undefined
+  return {
+    workspaceDir: deps.workspaceDir,
+    config: deps.rag.config,
+    currentChapter: currentChapterNumber(job.artifactPath, source.text),
+    profile: 'continuity',
+    searchBudget: { calls: 0, results: 0 },
+    plannerEndpoint: deps.rag.plannerEndpoint,
+  }
+}
+
 export class LoopRunner {
   private deps: RunnerDeps
   private readonly abortRegistry = new RunnerAbortRegistry()
@@ -71,6 +105,13 @@ export class LoopRunner {
       { workspaceDir: this.deps.workspaceDir, loopId: job.id, sourceRelPath: job.artifactPath, baseSourceText: src.text },
       drafts,
     )
+
+    // The temporal search tool is offered only to the writer, only for chapter
+    // artifacts, and only when RAG is enabled. The chapter anchor comes from the
+    // document being processed, never the editor's active file. The shared budget
+    // inside ragContext covers all writer calls in this job.
+    const ragContext = buildRagContext(this.deps, job, src)
+
     const toolDeps: LoopToolDeps = {
       workspaceDir: this.deps.workspaceDir,
       loopId: job.id,
@@ -78,12 +119,16 @@ export class LoopRunner {
       artifactType: job.artifactType,
       draftText: src.text,
       snapshotText: src.text,
+      rag: ragContext,
     }
-    const tools = loopTools(toolDeps)
+    const tools = loopToolsWithRag(toolDeps)
     const executor: RoleExecutor = createRoleExecutor({
       llm: this.deps.llm,
       rolePrompt: (file) => loadSimplePrompt(file, this.deps.promptDir),
-      toolsForRole: () => tools as unknown as Record<string, unknown>,
+      // Only the writer role receives the temporal search tool.
+      toolsForRole: (role) => role === 'writer'
+        ? (tools as unknown as Record<string, unknown>)
+        : (stripRagTools(tools) as unknown as Record<string, unknown>),
       modelRef: (role) => job.modelRefs?.[role] || this.deps.modelRef(role),
     })
 
